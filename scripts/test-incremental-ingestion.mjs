@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { mkdtemp, writeFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +9,7 @@ import {
   fingerprint,
   createIngestionCallBudget,
   createIngestionPlan,
+  summarizeArchiveInventory,
   nextPreferredIngestionPhase,
   selectFairIngestionBatch,
   canResumeEvidence,
@@ -375,3 +377,16 @@ try {
   await rm(stateTestDir, { recursive: true, force: true });
 }
 console.log("PASS: atomic checkpoint persistence and fail-closed recovery");
+
+// Standby must preserve the worker's two-consecutive-scan removal safeguard.
+const inventoryFile = { ...file, id: "inventory-a", name: "Guide.pdf", sourcePath: "manuals/Guide.pdf" };
+const inventoryRecord = { ...current, name: inventoryFile.name, sourcePath: inventoryFile.sourcePath };
+const inventory = (files, record = inventoryRecord) => summarizeArchiveInventory(files, { [inventoryFile.id]: record });
+assert.equal(inventory([inventoryFile]).workRequired, false, "unchanged complete archive must stay on standby");
+assert.equal(inventory([{ ...inventoryFile, md5Checksum: "changed" }]).pending, 1, "new source revision must be pending");
+assert.equal(inventory([{ ...inventoryFile, id: "inventory-b" }, inventoryFile]).pending, 1, "new source must be pending");
+assert.equal(inventory([]).workRequired, true, "missing source must wake existing reconciliation");
+const reappeared = inventory([inventoryFile], { ...inventoryRecord, missingScanCount: 1 });
+assert.equal(reappeared.pending, 0, "reappearance does not require re-indexing unchanged bytes");
+assert.equal(reappeared.workRequired, true, "a reappearing source must wake workers to clear stale missing-scan state");
+console.log("PASS: archive standby and safe reconciliation of reappearing sources");
