@@ -940,9 +940,12 @@ export function summarizeArchiveInventory(files,records) {
   const ids=new Set(files.map(f=>f.id));
   const missing=Object.keys(records).filter(id=>!ids.has(id)).length;
   const pending=files.filter(file=>createIngestionPlan([file],records,false).files.length>0).length;
+  // A reappearing file needs checkpoint reconciliation even if all indexes are current.
+  // Otherwise its stale missing marker could make a later single missed scan count as two.
+  const reappeared=files.some(file=>Boolean(records[file.id]?.missingScanCount));
   return {total:files.length,complete:files.length-pending,pending,missing,
     evidence:plan.pendingCounts.evidence,raw:plan.pendingCounts.raw,map:plan.pendingCounts.map,
-    workRequired:pending>0||missing>0};
+    workRequired:pending>0||missing>0||reappeared};
 }
 
 export async function inspectArchiveInventory() {
