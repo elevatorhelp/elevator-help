@@ -14,6 +14,7 @@ import { multilingualRetrievalFromEnv } from "../../lib/retrieval-backend";
 import { publishedArchiveEnv } from "../../lib/ingestion-published-reader";
 import { addWebSourceLabel } from "../../lib/source-label";
 import { authorizeChatRequest } from "../../lib/request-auth";
+import { verifyToken } from "@clerk/backend";
 import { qa105PaidAnswer } from "../../lib/qa105-paid-answer";
 import {
   allowAskRequest,
@@ -426,12 +427,41 @@ export async function POST(request: NextRequest) {
     }
   };
   try {
-    const authorization = await authorizeChatRequest(request);
+    // QA remote preview rewrites request.url. Pin the signed TEST origin only
+    // under the explicit isolated QA marker; production keeps normal auth.
+    const qaOriginMode = process.env.QA105_AUTH_ORIGIN_DIAG === "true";
+    const qaIdentity = process.env.QA105_EXPECTED_CLERK_TEST_USER_ID;
+    if (qaOriginMode) {
+      const qaEnv = getCloudflareContext().env as any;
+      if (qaEnv.QA106_ISOLATED_BINDINGS !== "qa106-pr100-v2-only" ||
+          qaEnv.QA105_AUTH_ORIGIN_DIAG !== "true" ||
+          process.env.AUTH_REQUIRED !== "true" ||
+          !/^sk_test_/.test(process.env.CLERK_SECRET_KEY || "") ||
+          !/^user_[A-Za-z0-9]{8,100}$/.test(qaIdentity || "") ||
+          process.env.GEMINI_API_KEY || qaEnv.GEMINI_API_KEY ||
+          process.env.QA105_PAID_APPROVAL || qaEnv.QA105_PAID_APPROVAL) {
+        return NextResponse.json({error:"QA configuration denied."},{status:503});
+      }
+    }
+    const authorization = await authorizeChatRequest(request, qaOriginMode ?
+      async (token, options) => {
+        const verified = await verifyToken(token, {
+          ...options, authorizedParties: ["http://127.0.0.1:8797"],
+        });
+        const raw = verified as unknown as Record<string, unknown>;
+        const claims = ("data" in raw ? raw.data : raw) as Record<string, unknown> | null;
+        if (!claims || claims.azp !== "http://127.0.0.1:8797")
+          throw new Error("QA105_TEST_ORIGIN_CLAIM_REQUIRED");
+        return verified;
+      } : verifyToken);
     if (!authorization.ok) {
       return NextResponse.json(
         { error: authorization.error },
         { status: authorization.status },
       );
+    }
+    if (qaOriginMode && authorization.userId !== qaIdentity) {
+      return NextResponse.json({error:"QA identity denied."},{status:403});
     }
     const contentLength = Number(request.headers.get("content-length") || 0);
     if (contentLength > 64_000) {
