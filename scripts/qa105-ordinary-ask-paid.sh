@@ -44,16 +44,42 @@ qa106_assert_worker_group "$pid"
 # On the first request the Worker can return 503 while cold-starting;
 # the preflight remains model-free and avoids exposing any authorization.
 ready=0
+last_code=none
 for i in $(seq 1 75);do
   code="$(curl -sS --max-time 4 -o /dev/null -w '%{http_code}' \
    -X POST -H 'Content-Type: application/json' \
    --data '{"question":"Was bedeutet QA-4711 im Abschnitt QA-1.2.3?"}' \
    http://127.0.0.1:8797/api/ask 2>/dev/null || true)"
+  if [[ "$code" != "$last_code" ]]; then
+    printf "QA105_STARTUP_HTTP_STATUS=%s\n" "${code:-000}"
+    last_code="$code"
+  fi
   if [[ "$code" == 401 ]];then ready=1;break;fi
   if ! kill -0 "$pid" 2>/dev/null;then break;fi
   sleep 2
 done
 [[ "$ready" == 1 ]] || {
+ # Output fixed diagnostic labels only, never raw logs or secrets.
+ python3 - "$ROOT/worker.log" <<'PY'
+import re,sys
+s=open(sys.argv[1],errors="replace").read()
+for label,pattern in [
+ ("REMOTE_DEV_UNSUPPORTED",r"remote.{0,60}(?:not supported|deprecated|removed|unsupported)"),
+ ("REMOTE_SESSION_ERROR",r"(?:remote preview|preview session|remote session).{0,80}(?:failed|error|unable)"),
+ ("CONFIG_ERROR",r"(?:invalid configuration|configuration file|unknown argument|unrecognized argument)"),
+ ("WORKER_START_ERROR",r"(?:failed to start|unable to start|runtime failed|startup failed)"),
+ ("BINDING_ERROR",r"(?:binding.{0,60}(?:error|failed|not found|missing)|no such binding)"),
+ ("BUILD_ERROR",r"(?:build failed|could not resolve|module not found|cannot find module)"),
+ ("AUTH_ERROR",r"(?:authentication error|unauthorized|permission denied|invalid api token)"),
+ ("CLOUDFLARE_API_ERROR",r"(?:cloudflare api.{0,60}(?:failed|error)|request to the cloudflare api)"),
+ ("LISTEN_READY",r"(?:ready on|listening on|started server)"),
+ ("NETWORK_ERROR",r"(?:econnrefused|etimedout|enotfound|fetch failed)"),
+ ("JS_EXCEPTION",r"(?:TypeError|ReferenceError|SyntaxError|Unhandled Promise Rejection)"),
+ ("VARS_WARNING",r"(?:\.dev\.vars|environment variables).{0,80}(?:not found|missing|invalid|failed)")
+]:
+ if re.search(pattern,s,re.I):print("QA105_STARTUP_"+label)
+print("QA105_STARTUP_LOG_PRESENT="+str(bool(s.strip())).lower())
+PY
  echo "::error::QA105_POSITIVE_AUTH_WORKER_NOT_READY";exit 1
 }
 node scripts/qa105-ordinary-ask-paid.mjs probe
