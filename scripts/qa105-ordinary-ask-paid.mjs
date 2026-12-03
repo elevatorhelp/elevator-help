@@ -262,7 +262,7 @@ async function probe(){
   await revokeSession(backendSessionId);
  }
  console.log("PASS:QA105_ORDINARY_ASK_REAL_TEST_AUTH");
- console.log("PASS:QA105_ORDINARY_ASK_REAL_D1_REAL_MODEL_CITATION_DE_IT");
+ console.log("PASS:QA105_REAL_ANSWER_DE_IT_REAL_ROUTER_IT_ONLY_NOT_FULL_ACCEPTANCE");
 }
 async function main(){
  guard();
