@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       confirmation:
-        description: "QA105_REAL_TEST_CLERK_ZERO_MODEL (free) or QA105_APPROVE_FOUR_GEMINI_CALLS (paid, max 4) or QA105_READ_BUDGET_ONLY or QA105_OFFLINE_SECURITY_CHECK or QA105_SECURITY_PATCH_PREVIEW or QA105_COMMIT_VERIFIED_SECURITY_PATCH"
+        description: "QA105_REAL_TEST_CLERK_ZERO_MODEL (free) or QA105_APPROVE_FOUR_GEMINI_CALLS (paid, max 4) or QA105_READ_BUDGET_ONLY or QA105_OFFLINE_SECURITY_CHECK or QA105_SECURITY_PATCH_PREVIEW or QA105_COMMIT_VERIFIED_SECURITY_PATCH or QA105_RUNTIME_ISOLATION"
         required: true
         type: string
 permissions:
@@ -245,6 +245,60 @@ jobs:
             git push origin HEAD:refs/heads/qa/issue105-ordinary-ask-zero-model
           fi
           echo "PASS:QA105_VERIFIED_SECURITY_PATCH_COMMITTED_QA_ONLY"
+  runtime-isolation:
+    if: >-
+      github.repository == 'elevatorhelp/elevator-help' &&
+      github.ref == 'refs/heads/qa/issue105-ordinary-ask-zero-model' &&
+      github.event_name == 'workflow_dispatch' &&
+      inputs.confirmation == 'QA105_RUNTIME_ISOLATION'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - name: Prepare disposable runtime-only fixture
+        run: |
+          set -euo pipefail
+          mkdir -p app/api/qa-runtime-health
+          cat > app/api/qa-runtime-health/route.ts <<'EOF'
+          export const dynamic = "force-dynamic";
+          export async function GET() {
+            return Response.json({ok:true,marker:"QA105_RUNTIME_HEALTH"});
+          }
+          EOF
+          # Never permit unauthenticated ask fallback to production or providers.
+          # This job has no secrets, remote bindings, or deployment steps.
+          node -e 'const fs=require("node:fs");const c=JSON.parse(fs.readFileSync("wrangler.qa-pr100-v2.json","utf8"));delete c.d1_databases;delete c.vectorize;delete c.ai;c.vars={AUTH_REQUIRED:"true"};c.observability={enabled:false};fs.writeFileSync("wrangler.runtime-isolation.json",JSON.stringify(c))'
+      - name: Native Next and OpenNext build and runtime matrix
+        run: |
+          set -euo pipefail
+          npm run cf:build
+          source scripts/qa-issue106-worker-process-group.sh
+          run_probe() {
+            local label="$1" port="$2"; shift 2
+            local pid status=000 health=000
+            pid="$(qa106_spawn_worker_group "$RUNNER_TEMP/$label.log" "$@")"
+            qa106_assert_worker_group "$pid"
+            for i in $(seq 1 30); do
+              health="$(curl -s --max-time 3 -o "$RUNNER_TEMP/$label-health" -w '%{http_code}' "http://127.0.0.1:$port/api/qa-runtime-health" || true)"
+              [[ "$health" == 200 || "$health" == 500 ]] && break
+              sleep 1
+            done
+            status="$(curl -s --max-time 5 -o "$RUNNER_TEMP/$label-ask" -w '%{http_code}' -X POST -H 'Content-Type: application/json' --data '{}' "http://127.0.0.1:$port/api/ask" || true)"
+            echo "QA105_MATRIX $label HEALTH=$health ASK=$status"
+            # No credentials are injected. Logs still restricted to errors and stack lines.
+            grep -Ei 'error|exception|at .*(\.js|\.ts|node:)|cannot|not defined|not a function' "$RUNNER_TEMP/$label.log" | cut -c1-400 | tail -40 || true
+            qa106_stop_worker_group "$pid"
+          }
+          run_probe native 8798 npx next start --hostname 127.0.0.1 --port 8798
+          run_probe cloudflare 8799 npx wrangler dev --config wrangler.runtime-isolation.json --ip 127.0.0.1 --port 8799
+          echo "QA105_RUNTIME_MATRIX_FINISHED"
   read-budget-only:
     if: >-
       github.repository == 'elevatorhelp/elevator-help' &&
