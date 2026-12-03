@@ -27,13 +27,13 @@
   "dependencies": {
     "@clerk/backend": "^3.23.2",
     "@clerk/nextjs": "^7.9.14",
-    "next": "16.4.2",
+    "next": "16.5.0",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
     "unpdf": "^1.8.1"
   },
   "devDependencies": {
-    "@opennextjs/cloudflare": "1.20.12",
+    "@opennextjs/cloudflare": "1.20.19",
     "@types/node": "^24.0.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
@@ -42,6 +42,8 @@
   },
   "overrides": {
     "sharp": "^0.35.5",
-    "source-map-js": "^1.2.2"
+    "source-map-js": "^1.2.2",
+    "undici@6": "6.29.1",
+    "terser": "5.51.3"
   }
 }
