@@ -104,6 +104,6 @@ jobs:
         run: npm run cf:build
       - name: Bounded real DE IT model citation test
         env:
-          QA105_ORDINARY_GEMINI_KEY: ${{ secrets.QA105_PAID_GEMINI_KEY }}
+          QA105_ORDINARY_GEMINI_KEY: ${{ secrets.GEMINI_BENCHMARK_API_KEY }}
         run: bash scripts/qa105-ordinary-ask-paid.sh
 
