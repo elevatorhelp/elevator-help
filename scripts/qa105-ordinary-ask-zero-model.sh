@@ -36,17 +36,30 @@ trap cleanup EXIT
 node scripts/qa105-ordinary-ask-zero-model.mjs preflight
 node scripts/qa105-ordinary-ask-zero-model.mjs prepare-vars
 ln -s "$QA105_PRIVATE_DEV_VARS" .dev.vars
+# Run the Worker locally with explicit remote QA bindings, rather than legacy
+# whole-worker remote preview. Keep the compatibility date and all QA IDs.
+node - "$ROOT/wrangler.qa.json" <<'JS'
+const fs=require("node:fs"),path=require("node:path");
+const c=JSON.parse(fs.readFileSync("wrangler.qa-pr100-v2.json","utf8"));
+if(c.d1_databases.length!==1||c.d1_databases[0].database_id!=="02716877-15e3-4478-9e24-f1ba6e5dfb00"||c.vectorize.map(v=>v.index_name).join(",")!=="elevator-help-staging-test,elevator-help-staging-test-v2")throw Error("QA_BINDINGS_DENIED");
+c.main=path.resolve(c.main);c.assets.directory=path.resolve(c.assets.directory);
+delete c.$schema;
+for(const b of [...c.d1_databases,...c.vectorize])b.remote=true;
+delete c.ai;
+fs.writeFileSync(process.argv[2],JSON.stringify(c),{mode:0o600});
+JS
+
 # No real Clerk secret or JWT on process command lines. QA-only bindings.
 pid="$(qa106_spawn_worker_group "$ROOT/worker.log" \
- npx wrangler dev --remote --config wrangler.qa-pr100-v2.json \
+ npx wrangler dev --config "$ROOT/wrangler.qa.json" \
  --ip 127.0.0.1 --port 8797)"
 qa106_assert_worker_group "$pid"
 # On the first request the Worker can return 503 while cold-starting;
 # the preflight remains model-free and avoids exposing any authorization.
 ready=0
 last_code=none
-for i in $(seq 1 75);do
-  code="$(curl -sS --max-time 4 -o /dev/null -w '%{http_code}' \
+for i in $(seq 1 30);do
+  code="$(curl -sS --max-time 4 -o "$ROOT/readiness-response" -w '%{http_code}' \
    -X POST -H 'Content-Type: application/json' \
    --data '{"question":"Was bedeutet QA-4711 im Abschnitt QA-1.2.3?"}' \
    http://127.0.0.1:8797/api/ask 2>/dev/null || true)"
@@ -55,6 +68,7 @@ for i in $(seq 1 75);do
     last_code="$code"
   fi
   if [[ "$code" == 401 ]];then ready=1;break;fi
+  if [[ "$code" == 500 && "$i" -gt 10 ]];then break;fi
   if ! kill -0 "$pid" 2>/dev/null;then break;fi
   sleep 2
 done
@@ -79,6 +93,7 @@ for label,pattern in [
 ]:
  if re.search(pattern,s,re.I):print("QA105_STARTUP_"+label)
 print("QA105_STARTUP_LOG_PRESENT="+str(bool(s.strip())).lower())
+
 PY
  echo "::error::QA105_POSITIVE_AUTH_WORKER_NOT_READY";exit 1
 }
