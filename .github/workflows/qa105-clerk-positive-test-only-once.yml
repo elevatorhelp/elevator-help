@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       confirmation:
-        description: "QA105_REAL_TEST_CLERK_ZERO_MODEL (free) or QA105_APPROVE_FOUR_GEMINI_CALLS (paid, max 4) or QA105_READ_BUDGET_ONLY"
+        description: "QA105_REAL_TEST_CLERK_ZERO_MODEL (free) or QA105_APPROVE_FOUR_GEMINI_CALLS (paid, max 4) or QA105_READ_BUDGET_ONLY or QA105_OFFLINE_SECURITY_CHECK"
         required: true
         type: string
 permissions:
@@ -98,14 +98,50 @@ jobs:
           # Paid secret is only available to the final, explicitly approved step.
       - name: Offline exact page and section citation regression
         run: node --experimental-strip-types scripts/test-grounded-citations.mjs
-      - name: Offline four-slot budget regression
-        run: node --experimental-strip-types scripts/test-qa105-ordinary-budget.mjs
+      - name: Offline four-slot budget and routing regression
+        run: |
+          node --experimental-strip-types scripts/test-qa105-ordinary-budget.mjs
+          node --experimental-strip-types scripts/test-qa105-route-validation.mjs
       - name: Compile QA Worker without Production deployment
         run: npm run cf:build
       - name: Bounded real DE IT model citation test
         env:
           QA105_ORDINARY_GEMINI_KEY: ${{ secrets.GEMINI_BENCHMARK_API_KEY }}
         run: bash scripts/qa105-ordinary-ask-paid.sh
+  offline-security-and-router:
+    if: >-
+      github.repository == 'elevatorhelp/elevator-help' &&
+      github.ref == 'refs/heads/qa/issue105-ordinary-ask-zero-model' &&
+      github.event_name == 'workflow_dispatch' &&
+      inputs.confirmation == 'QA105_OFFLINE_SECURITY_CHECK'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - name: Offline router and budget regression
+        run: |
+          node --experimental-strip-types scripts/test-qa105-route-validation.mjs
+          node --experimental-strip-types scripts/test-qa105-ordinary-budget.mjs
+          node --experimental-strip-types scripts/test-grounded-citations.mjs
+      - name: Security audit full and production dependency trees
+        run: |
+          set -euo pipefail
+          for scope in all production; do
+            args=()
+            if [[ "$scope" == production ]]; then args=(--omit=dev); fi
+            rc=0
+            npm audit "${args[@]}" --json > "$RUNNER_TEMP/audit-$scope.json" || rc=$?
+            node -e 'const r=require(process.argv[1]);if(!r.metadata?.vulnerabilities||r.error)process.exit(2);console.log(JSON.stringify({summary:r.metadata.vulnerabilities,findings:Object.entries(r.vulnerabilities||{}).map(([name,v])=>({name,severity:v.severity,isDirect:v.isDirect,range:v.range,nodes:v.nodes,via:v.via.map(a=>typeof a==="string"?a:{title:a.title,url:a.url,severity:a.severity,range:a.range}),fixAvailable:v.fixAvailable}))},null,2))' "$RUNNER_TEMP/audit-$scope.json"
+            echo "AUDIT_SCOPE=$scope EXIT=$rc"
+            if [[ "$rc" -gt 1 ]]; then exit "$rc"; fi
+          done
+      - name: Compile QA Worker without deployment
+        run: npm run cf:build
   read-budget-only:
     if: >-
       github.repository == 'elevatorhelp/elevator-help' &&
