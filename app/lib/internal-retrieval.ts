@@ -16,6 +16,7 @@ export type InternalEvidence = {
   faultName: string | null;
   contentType: string | null;
   sourceName: string | null;
+  citation?: { title: string; page: number };
 };
 
 function buildFilter(route: RouterResult) {
@@ -143,6 +144,8 @@ async function retrieveExactArchiveEvidence(
         faultCode: null,
         faultName: null,
         contentType: row.content_type ?? null,
+        citation: row.file_name && Number.isSafeInteger(row.page) && row.page > 0
+          ? { title: row.file_name, page: row.page } : undefined,
         sourceName:
           [row.file_name, row.source_path].filter(Boolean).join(" ") || null,
       }))
