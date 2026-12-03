@@ -1,5 +1,18 @@
 # elevator.help — SINGLE EXECUTION ROADMAP
 
+## 2026-12-03 — Product decision: one multilingual core, priority languages and QA budget
+
+**Owner-confirmed direction:** Elevator.help prioritizes German (DE), English (EN), Persian/Farsi (FA), Spanish (ES), and Arabic (AR). This list sets test and product priorities, not a language allowlist or a limitation on multilingual support.
+
+- Maintain one reusable, language- and industry-independent Core Engine, with the existing multilingual language pack and replaceable Elevator Knowledge Pack. Do not fork engines per language or hardcode language-specific retrieval shortcuts. Preserve support for additional languages, cross-language source retrieval, original-source citations, and answers in the user's language.
+- Reuse existing language-pack and multilingual regression coverage; inventory gaps before adding tests. Prioritize DE/EN/FA/ES/AR for offline routing, retrieval, evidence and citation regression, including right-to-left scripts (FA/AR). Do not require a separate paid model test for every language.
+- Italian (IT) is a historical synthetic QA105 fixture, not a product priority. Retain its historical evidence and reusable regression coverage; stop treating Italian-specific paid acceptance as a release priority. Do not silently redefine or mark historical QA105 acceptance complete: document remaining criteria and obtain approval for any formal change.
+- No new paid Gemini execution or budget reset without explicit approval. The existing four-slot QA105 budget had two reserved slots (DE route and DE answer) and two unused IT slots as verified by [Run #42](https://github.com/elevatorhelp/elevator-help/actions/runs/47216283200). Do not repurpose those slots or delete reservations without a separately approved plan. Reservations are not proof of actual billing.
+- Preserve the validated security dependency updates and OpenNext manifest compatibility fix in QA. [Run #41](https://github.com/elevatorhelp/elevator-help/actions/runs/47215815000) proves real Clerk and D1 retrieval with simulated DE/IT responses, not full real-model acceptance. Production remains unchanged by these QA runs.
+- Next: inventory language-pack coverage, prioritize unpaid regression gaps, reconcile QA105 acceptance, then QA106/107 and release gates. Avoid redundant tests and additional cost.
+
+
+
 ## 2026-11-22 — LIVE STATUS: Archive percentages, worker controls, and realistic critical path
 
 **Status source:** actual GitHub Actions scheduled ingestion logs. This supersedes the 2026-11-16 numerical snapshot immediately below, without rewriting earlier audit history. Source: [last successful scheduled Live Archive Run #45017130713](https://github.com/elevatorhelp/elevator-help/actions/runs/45017130713), completed **2026-11-22T11:26:30Z**; earlier scheduled runs [#44970839937](https://github.com/elevatorhelp/elevator-help/actions/runs/44970839937) and [#44948734018](https://github.com/elevatorhelp/elevator-help/actions/runs/44948734018), both SUCCESS. Last exact merged-main code Build [#43773616924](https://github.com/elevatorhelp/elevator-help/actions/runs/43773616924) SUCCESS on merge `fe2b4a136a...` 2026-11-15. **No new code QA fix or successful two-PDF E2E was found since then.**
