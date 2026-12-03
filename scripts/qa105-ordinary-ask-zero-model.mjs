@@ -230,15 +230,22 @@ async function probe(){
   for(const question of questions){
    const valid=await post(question,frontend.jwt);
    if(valid.status===401)denied("ORDINARY_ASK_SIGNED_SESSION_REJECTED");
-   if(valid.status!==503||valid.body?.diagnosticCode!=="QA106_ISOLATED_NO_MODEL")
-     denied("ORDINARY_ASK_NO_MODEL_BOUNDARY_FAILED");
+   const page=questions.indexOf(question)+1;
+   const section=page===1?"1.2.3":"2.4.6";
+   const expectedAnswer=page===1?"Synthetischer QA-Verweis.":"Riferimento sintetico QA.";
+   if(valid.status!==200||valid.body?.mode!=="internal_evidence"||
+      valid.body?.answer!==expectedAnswer||
+      !Array.isArray(valid.body?.sources)||valid.body.sources.length!==1||
+      valid.body.sources[0].page!==page||valid.body.sources[0].section!==section||
+      typeof valid.body.sources[0].title!=="string")
+     denied("ORDINARY_ASK_MOCK_CITATION_FAILED");
   }
  }finally{
   if(frontendSessionId)await revokeSession(frontendSessionId);
   await revokeSession(backendSessionId);
  }
  console.log("PASS:QA105_ORDINARY_ASK_REAL_TEST_AUTH_ZERO_MODEL");
- console.log("PASS:QA105_ORDINARY_ASK_ISOLATED_NO_MODEL_NOT_CITATION_ACCEPTANCE");
+ console.log("PASS:QA105_ORDINARY_ASK_REAL_D1_MOCK_CITATION_DE_IT_NOT_REAL_MODEL");
 }
 async function main(){
  guard();
@@ -255,6 +262,7 @@ async function main(){
    DAILY_QUESTION_LIMIT_ENABLED:"false",
    QA105_AUTH_CITATION_PROBE_ENABLED:"false",
    QA105_AUTH_ORIGIN_DIAG:"true",
+   QA105_MOCK_CITATION:"true",
    QA105_EXPECTED_CLERK_TEST_USER_ID:identity,
    QA106_ISOLATED_BINDINGS:"qa106-pr100-v2-only",
    INGESTION_PUBLISHED_READS_ENABLED:"true",
