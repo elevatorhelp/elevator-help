@@ -187,13 +187,25 @@ export async function searchArchiveEvidenceIndex(
   } catch (error) {
     // Older databases may have the compact JSON table but no FTS virtual
     // table. Preserve exact retrieval while the schema repair is deployed.
+    // An isolated V2 database may never have had legacy archive tables.
+    // Only a missing legacy schema is eligible for this fallback; all other
+    // database failures still fail closed. Keep all publication/revision gates.
+    const missingLegacy = /no such table:\s*(?:main\.)?(archive_chunks|archive_chunk_search|archive_chunk_identifiers|archive_chunk_clauses)\b/i;
+    if (archiveDb.__immutableReadGate === true && missingLegacy.test(String(error)))
+      return mergePublishedEvidenceRows(archiveDb, [], identifiers, clauses, limit);
     if (!/no such table:\s*(?:main\.)?archive_chunk_search_fts/i.test(String(error))) throw error;
     const fallbackSql = sql.replace(
       /WHERE s\.rowid IN \(\s*SELECT rowid FROM archive_chunk_search_fts\s*WHERE archive_chunk_search_fts MATCH \?\s*\)/,
       'WHERE 1=1',
     );
     if (fallbackSql === sql) throw error;
-    const result = await archiveDb.prepare(fallbackSql).bind(...bound.slice(1)).all();
-    return mergePublishedEvidenceRows(archiveDb,(result?.results || []) as ArchiveEvidenceRow[],identifiers,clauses,limit);
+    try {
+      const result = await archiveDb.prepare(fallbackSql).bind(...bound.slice(1)).all();
+      return mergePublishedEvidenceRows(archiveDb,(result?.results || []) as ArchiveEvidenceRow[],identifiers,clauses,limit);
+    } catch (fallbackError) {
+      if (archiveDb.__immutableReadGate === true && missingLegacy.test(String(fallbackError)))
+        return mergePublishedEvidenceRows(archiveDb, [], identifiers, clauses, limit);
+      throw fallbackError;
+    }
   }
 }
