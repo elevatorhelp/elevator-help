@@ -234,6 +234,12 @@ async function probe(){
    const section=page===1?"1.2.3":"2.4.6";
    const expectedAnswer=page===1?"Synthetischer QA-Verweis.":"Riferimento sintetico QA.";
    const prefix=page===1?"DE_":"IT_";
+   if(valid.status===409){
+    const allowed=["QA105_RETRIEVAL_EMPTY","QA105_EXACT_EVIDENCE_MISSING",
+      "QA105_GROUNDING_REJECTED","QA105_RETRIEVAL_EXCEPTION","QA105_ROUTING_MISSING"];
+    const reason=allowed.includes(valid.body?.diagnosticCode)?valid.body.diagnosticCode:"QA105_UNKNOWN_409";
+    denied(prefix+reason);
+   }
    if(valid.status!==200)denied(prefix+"HTTP_"+valid.status);
    if(valid.body?.mode!=="internal_evidence")denied(prefix+"MODE_MISMATCH");
    if(valid.body?.answer!==expectedAnswer)denied(prefix+"ANSWER_MISMATCH");
