@@ -522,9 +522,23 @@ export async function POST(request: NextRequest) {
       );
     }
     if (quota.status === "reserved") quotaReservation = quota.reservation;
+    const qaMock = qaOriginMode && process.env.QA105_MOCK_CITATION === "true";
+    const qaCases: Record<string, {code:string; section:string; language:string}> = {
+      "Was bedeutet QA-4711 im Abschnitt QA-1.2.3?": {code:"QA-4711",section:"QA-1.2.3",language:"de"},
+      "Cosa indica MOCK-DOOR-12 nella sezione QA-2.4.6?": {code:"MOCK-DOOR-12",section:"QA-2.4.6",language:"it"},
+    };
+    const qaCase = qaMock ? qaCases[question] : undefined;
+    if (qaMock && (!qaCase || env.QA105_MOCK_CITATION !== "true" ||
+        process.env.GEMINI_API_KEY || env.GEMINI_API_KEY ||
+        process.env.GEMINI_BENCHMARK_API_KEY || env.GEMINI_BENCHMARK_API_KEY ||
+        process.env.QA105_PAID_GEMINI_KEY || env.QA105_PAID_GEMINI_KEY)) {
+      return NextResponse.json({error:"QA mock configuration denied."},{status:503});
+    }
+    const qaNoNetwork: FetchLike = async () => { throw Error("QA105_EXTERNAL_MODEL_BLOCKED"); };
     geminiBudget = createGeminiCallBudget(
       (env as any).GEMINI_MAX_CALLS_PER_QUESTION ??
         process.env.GEMINI_MAX_CALLS_PER_QUESTION,
+      qaMock ? qaNoNetwork : fetch,
     );
     const geminiFetch = geminiBudget.fetch;
     const routerFetch = geminiBudget.fetchWithReserve(4);
@@ -536,7 +550,7 @@ export async function POST(request: NextRequest) {
         sources: [],
         mode: "clarification",
       }, false);
-    const key = process.env.GEMINI_API_KEY;
+    const key = qaMock ? "QA105_NO_PROVIDER_KEY" : process.env.GEMINI_API_KEY;
     // QA-only Cloudflare bindings MUST NOT proxy a question into the public
     // Production answer route when an isolated QA worker has zero AI keys.
     // This is a strict gate: QA tests either have an explicitly authorized
@@ -580,7 +594,12 @@ export async function POST(request: NextRequest) {
       });
     let preRoutedRoute: any = null;
     try {
-      preRoutedRoute = await routeQuestion(question, history, routerFetch);
+      preRoutedRoute = qaCase ? {
+        intent:"documentation", evidenceNeed:"internal", questionLanguage:qaCase.language,
+        preferredSourceLanguage:qaCase.language, manufacturer:null, controller:null,
+        faultCode:null, topics:[], components:[], normalizedQuestion:question,
+        needsClarification:false, searchStrategy:"semantic_broad",
+      } : await routeQuestion(question, history, routerFetch);
     } catch (e) {
       console.error("Semantic routing unavailable:", e);
     }
@@ -750,9 +769,9 @@ export async function POST(request: NextRequest) {
           const evidence = await retrieveInternalEvidence(
             effective,
             route,
-            (env as any).AI,
+            qaMock ? undefined : (env as any).AI,
             (env as any).VECTORIZE,
-            multilingualRetrievalFromEnv(env, key, retrievalFetch),
+            qaMock ? undefined : multilingualRetrievalFromEnv(env, key, retrievalFetch),
             (env as any).CORTEX_DB,
           );
           if (evidence.length) {
@@ -760,7 +779,12 @@ export async function POST(request: NextRequest) {
               .map((x: any, i: number) => `Evidence ${i + 1}: ${x.text}`)
               .join("\n\n");
             const p = `${basePrompt(effective, history, false)}\n\nRETRIEVED INTERNAL SOURCE EVIDENCE:\n${excerpts}\n\nThese are raw source excerpts, not independently verified facts. Answer only claims supported by these excerpts. For each material factual claim, supply an exact supporting quote from the relevant excerpt. If the excerpts do not answer the question, return an empty answer. Exact normative/safety-critical numerical limits require the standards verifier path. A fault-code meaning or operational instruction explicitly stated in a matching manufacturer source excerpt may be answered, but attribute it naturally to the available source and do not add unsupported steps. Do not call an excerpt a manual, official documentation, or manufacturer documentation unless the excerpt itself establishes that provenance. When the question contains a fault code, at least one evidence quote MUST include the exact code plus enough surrounding source words to support the meaning. Never reveal internal files, storage, retrieval, filenames, scores or document names.\nReturn ONLY JSON: {"answer":"user-facing answer or empty string","evidence":[{"index":1,"quote":"exact verbatim substring from that evidence"}]}. Do not include quotes or indices in the user-facing answer.`;
-            const raw = await callGemini(p, key, false, geminiFetch);
+            const qaIndex = qaCase ? evidence.findIndex(item =>
+              item.text.includes(qaCase.code) && item.text.includes(qaCase.section) && item.citation) : -1;
+            const raw = qaCase ? JSON.stringify({
+              answer: qaCase.language === "de" ? "Synthetischer QA-Verweis." : "Riferimento sintetico QA.",
+              evidence: qaIndex < 0 ? [] : [{index:qaIndex+1,quote:evidence[qaIndex].text}],
+            }) : await callGemini(p, key, false, geminiFetch);
             const grounded = parseGroundedAnswer(raw, evidence, effective);
             if (grounded) {
               console.info("Internal answer evidence trace", {
@@ -793,6 +817,7 @@ export async function POST(request: NextRequest) {
           );
         }
       }
+      if (qaMock) return NextResponse.json({error:"QA citation not verified."},{status:409});
       const wantsWeb = shouldUsePublicWebFallback({
         evidenceNeed: route?.evidenceNeed,
         explicitWebRequest: needsPublicWeb(effective),
@@ -867,6 +892,7 @@ export async function POST(request: NextRequest) {
       });
     }
 
+    if (qaMock) return NextResponse.json({error:"QA routing not verified."},{status:409});
     if (needsPublicWeb(question)) {
       try {
         const p = `${basePrompt(question, history, false)}\n\nPUBLIC WEB MODE:\n- Use Google Search grounding because this turn explicitly needs current/online evidence. Prefer official primary sources. Do not expose a routine source list.`;
