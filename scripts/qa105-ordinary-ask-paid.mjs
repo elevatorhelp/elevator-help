@@ -11,7 +11,7 @@ const mode=process.argv[2];
 const expectedOrigin="http://127.0.0.1:8797";
 const secret=process.env.QA105_CLERK_TEST_SECRET_KEY;
 const identity=process.env.QA105_CLERK_TEST_USER_ID;
-const paidKey=process.env.QA105_ORDINARY_GEMINI_KEY;
+const paidKey=process.env.QA105_ORDINARY_GEMINI_KEY?.trim();
 function guard(){
  const event=process.env.GITHUB_EVENT_NAME;
  const permittedTrigger=event==="workflow_dispatch";
@@ -39,7 +39,8 @@ function guard(){
     config.vars?.QA106_ISOLATED_BINDINGS!=="qa106-pr100-v2-only")
    denied("NON_QA_BINDINGS");
  if(typeof paidKey!=="string"||!paidKey.trim())denied("PAID_KEY_NOT_INJECTED");
- if(!/^AIza[A-Za-z0-9_-]{20,}$/.test(paidKey))denied("PAID_KEY_FORMAT_INVALID");
+ // Treat provider credentials as opaque tokens; do not assume a legacy prefix.
+ if(!/^[A-Za-z0-9_-]{20,4096}$/.test(paidKey))denied("PAID_KEY_FORMAT_INVALID");
  if(typeof secret!=="string"||!/^sk_test_[A-Za-z0-9_-]{12,}$/.test(secret)||
     !/^user_[A-Za-z0-9]{8,100}$/.test(identity||""))
    denied("REVIEWED_CLERK_TEST_SECRETS_MISSING");
