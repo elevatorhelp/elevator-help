@@ -1,6 +1,7 @@
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { NextRequest, NextResponse } from "next/server";
 import { routeQuestion } from "../../lib/router";
+import { buildGroundedCitations } from "../../lib/grounded-citations";
 import {
   answerStandardsQuestion,
   isStandardsQuestion,
@@ -771,7 +772,7 @@ export async function POST(request: NextRequest) {
               });
               return answerJson({
                 answer: grounded.answer,
-                sources: [],
+                sources: buildGroundedCitations(evidence, grounded.evidence, effective),
                 mode: "internal_evidence",
               });
             }
