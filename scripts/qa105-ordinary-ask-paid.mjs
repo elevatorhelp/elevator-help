@@ -38,7 +38,8 @@ function guard(){
     config.vars?.AUTH_REQUIRED!=="false"||
     config.vars?.QA106_ISOLATED_BINDINGS!=="qa106-pr100-v2-only")
    denied("NON_QA_BINDINGS");
- if(typeof paidKey!=="string"||!/^AIza[A-Za-z0-9_-]{20,}$/.test(paidKey))denied("PAID_KEY_MISSING");
+ if(typeof paidKey!=="string"||!paidKey.trim())denied("PAID_KEY_NOT_INJECTED");
+ if(!/^AIza[A-Za-z0-9_-]{20,}$/.test(paidKey))denied("PAID_KEY_FORMAT_INVALID");
  if(typeof secret!=="string"||!/^sk_test_[A-Za-z0-9_-]{12,}$/.test(secret)||
     !/^user_[A-Za-z0-9]{8,100}$/.test(identity||""))
    denied("REVIEWED_CLERK_TEST_SECRETS_MISSING");
