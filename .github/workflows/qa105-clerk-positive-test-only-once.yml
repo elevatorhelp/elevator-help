@@ -51,6 +51,8 @@ jobs:
           test -z "${QA105_CLERK_TEST_SESSION_JWT:-}"
           export QA105_PRIVATE_DEV_VARS="$RUNNER_TEMP/preflight-only/.dev.vars"
           node scripts/qa105-ordinary-ask-zero-model.mjs preflight
+      - name: Offline exact page and section citation regression
+        run: node --experimental-strip-types scripts/test-grounded-citations.mjs
       - name: Compile QA Worker without Production deployment
         run: npm run cf:build
       - name: Ordinary ask TEST authentication and no-model fail-closed proof
