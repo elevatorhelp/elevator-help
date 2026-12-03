@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       confirmation:
-        description: "QA105_REAL_TEST_CLERK_ZERO_MODEL (free) or QA105_APPROVE_FOUR_GEMINI_CALLS (paid, max 4) or QA105_READ_BUDGET_ONLY or QA105_OFFLINE_SECURITY_CHECK or QA105_SECURITY_PATCH_PREVIEW"
+        description: "QA105_REAL_TEST_CLERK_ZERO_MODEL (free) or QA105_APPROVE_FOUR_GEMINI_CALLS (paid, max 4) or QA105_READ_BUDGET_ONLY or QA105_OFFLINE_SECURITY_CHECK or QA105_SECURITY_PATCH_PREVIEW or QA105_COMMIT_VERIFIED_SECURITY_PATCH"
         required: true
         type: string
 permissions:
@@ -195,6 +195,56 @@ jobs:
             package-lock.json
           retention-days: 7
           if-no-files-found: error
+  security-patch-commit:
+    if: >-
+      github.repository == 'elevatorhelp/elevator-help' &&
+      github.ref == 'refs/heads/qa/issue105-ordinary-ask-zero-model' &&
+      github.event_name == 'workflow_dispatch' &&
+      inputs.confirmation == 'QA105_COMMIT_VERIFIED_SECURITY_PATCH'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: true
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: "22"
+      - name: Fetch exact reviewed artifact from run 29
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh run download 47195594426 --repo elevatorhelp/elevator-help --name qa105-security-patch-candidate --dir "$RUNNER_TEMP/verified-security-patch"
+          cp "$RUNNER_TEMP/verified-security-patch/package.json" package.json
+          cp "$RUNNER_TEMP/verified-security-patch/package-lock.json" package-lock.json
+          node -e 'const p=require("./package.json");const l=require("./package-lock.json");if(p.dependencies.next!=="16.5.0"||p.devDependencies["@opennextjs/cloudflare"]!=="1.20.19"||l.packages["node_modules/next"].version!=="16.5.0"||l.packages["node_modules/@opennextjs/cloudflare"].version!=="1.20.19")process.exit(1)'
+      - name: Recheck exact candidate without deployment
+        run: |
+          set -euo pipefail
+          npm ci
+          npm audit --omit=dev --audit-level=moderate
+          npm audit --audit-level=low
+          npm run cf:build
+          node --experimental-strip-types scripts/test-qa105-route-validation.mjs
+          node --experimental-strip-types scripts/test-qa105-ordinary-budget.mjs
+          node --experimental-strip-types scripts/test-grounded-citations.mjs
+      - name: Commit only reviewed manifest and lockfile to QA branch
+        run: |
+          set -euo pipefail
+          cmp package.json "$RUNNER_TEMP/verified-security-patch/package.json"
+          cmp package-lock.json "$RUNNER_TEMP/verified-security-patch/package-lock.json"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- package.json package-lock.json
+          if git diff --cached --quiet; then echo "Already applied"; else
+            git commit -m "fix(security): apply audited dependency versions from QA run 29"
+            git push origin HEAD:refs/heads/qa/issue105-ordinary-ask-zero-model
+          fi
+          echo "PASS:QA105_VERIFIED_SECURITY_PATCH_COMMITTED_QA_ONLY"
   read-budget-only:
     if: >-
       github.repository == 'elevatorhelp/elevator-help' &&
