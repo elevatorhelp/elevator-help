@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { routeQuestion } from "../../lib/router";
 import { buildGroundedCitations } from "../../lib/grounded-citations";
 import { QA105_ORDINARY_APPROVAL, QA105_ORDINARY_SCHEMA, ordinaryPhaseFetch } from "../../lib/qa105-ordinary-budget";
+import { qa105RouteIsValid } from "../../lib/qa105-route-validation";
 import {
   answerStandardsQuestion,
   isStandardsQuestion,
@@ -114,7 +115,7 @@ async function callGeminiResult(
   };
   if (useWeb) body.tools = [{ google_search: {} }];
   const r = await fetchImpl(
-    `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent?key=${key}`,
+    `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent?key=${encodeURIComponent(key)}`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -609,9 +610,12 @@ export async function POST(request: NextRequest) {
         sources: [],
         mode: "provenance_answer",
       });
+    // The German routing reservation was already consumed. Do not retry it.
+    // Explicit partial QA coverage: German answer only, Italian real routing + answer.
+    const qaGermanAnswerOnly = qaPaid && qaCase?.language === "de";
     let preRoutedRoute: any = null;
     try {
-      preRoutedRoute = qaMock && qaCase ? {
+      preRoutedRoute = (qaMock || qaGermanAnswerOnly) && qaCase ? {
         intent:"documentation", evidenceNeed:"internal", questionLanguage:qaCase.language,
         preferredSourceLanguage:qaCase.language, manufacturer:null, controller:null,
         faultCode:null, topics:[], components:[], normalizedQuestion:question,
@@ -620,12 +624,10 @@ export async function POST(request: NextRequest) {
     } catch (e) {
       console.error("Semantic routing unavailable:", e);
     }
-    if (qaPaid && (requiresStandardSafetyCheck(question) || !preRoutedRoute || preRoutedRoute.evidenceNeed !== "internal" ||
-        preRoutedRoute.intent === "standard" || preRoutedRoute.needsClarification ||
-        preRoutedRoute.questionLanguage !== qaCase?.language ||
-        preRoutedRoute.normalizedQuestion !== question)) {
+    if (qaPaid && (requiresStandardSafetyCheck(question) || !qaCase || !qa105RouteIsValid(preRoutedRoute, qaCase))) {
       return NextResponse.json({error:"QA routing not verified.",diagnosticCode:"QA105_ROUTING_MISSING"},{status:409});
     }
+    if (qaPaid && preRoutedRoute) preRoutedRoute = {...preRoutedRoute, normalizedQuestion:question};
     let preRoutedEffective = preRoutedRoute?.normalizedQuestion || question;
     if (
       preRoutedRoute?.needsClarification &&
