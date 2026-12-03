@@ -16,14 +16,15 @@ const hits=[...source.matchAll(method)];
 if(hits.length!==1)throw Error("UNEXPECTED_METHOD_COUNT_"+hits.length);
 const start=hits[0].index+hits[0][0].length;
 const window=source.slice(start,start+1800);
-const re=/(?:[A-Za-z_$][\w$]*)\(this\.([A-Za-z_$][\w$]*[Mm]anifest[A-Za-z_$\w]*)\)/g;
-const candidates=[...window.matchAll(re)].filter(m=>/function|config/i.test(m[1]));
-if(candidates.length!==1) {
- console.log("QA105_MANIFEST_METHOD_CONTEXT",window.slice(0,600));
- throw Error("UNEXPECTED_MANIFEST_CALL_COUNT_"+candidates.length);
-}
-const m=candidates[0];
-const offset=start+m.index;
-source=source.slice(0,offset)+"("+JSON.stringify(data)+")"+source.slice(offset+m[0].length);
+// Exact expression observed in run 37, scoped to getMiddlewareConfig.
+const expression='require((0,_path.join)(this.distDir,"server",_constants.FUNCTIONS_CONFIG_MANIFEST))';
+const first=window.indexOf(expression);
+if(first<0||window.indexOf(expression,first+expression.length)!==-1||
+   !window.slice(first+expression.length).startsWith('.functions["/_middleware"]'))
+ throw Error("QA105_MANIFEST_EXPRESSION_NOT_UNIQUE_OR_CHANGED");
+if(!data.functions||typeof data.functions!=="object"||Array.isArray(data.functions))
+ throw Error("QA105_MANIFEST_FUNCTIONS_INVALID");
+const offset=start+first;
+source=source.slice(0,offset)+"("+JSON.stringify(data)+")"+source.slice(offset+expression.length);
 fs.writeFileSync(file,source);
 console.log("PASS:QA105_EXACT_GENERATED_FUNCTIONS_MANIFEST_INLINED");
