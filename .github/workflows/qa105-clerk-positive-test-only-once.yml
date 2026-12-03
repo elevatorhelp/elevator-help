@@ -297,7 +297,28 @@ jobs:
             qa106_stop_worker_group "$pid"
           }
           run_probe native 8798 npx next start --hostname 127.0.0.1 --port 8798
-          run_probe cloudflare 8799 npx wrangler dev --config wrangler.runtime-isolation.json --ip 127.0.0.1 --port 8799
+          # Test bare workerd separately from the OpenNext-generated bundle.
+          cat > qa-runtime-bare.mjs <<'EOF'
+          export default {fetch(){return Response.json({ok:true});}};
+          EOF
+          node -e 'const fs=require("node:fs");const c=JSON.parse(fs.readFileSync("wrangler.runtime-isolation.json"));c.main="qa-runtime-bare.mjs";delete c.assets;fs.writeFileSync("wrangler.runtime-bare.json",JSON.stringify(c))'
+          run_probe bare 8797 npx wrangler dev --config wrangler.runtime-bare.json --ip 127.0.0.1 --port 8797
+          run_probe cloudflare 8799 env WRANGLER_LOG=debug npx wrangler dev --config wrangler.runtime-isolation.json --ip 127.0.0.1 --port 8799
+          # This job has no secrets or remote bindings. Capture diagnostic
+          # response bodies and full local runtime logs, not just grep matches.
+          for label in bare cloudflare; do
+            echo "QA105_DETAIL_BEGIN $label"
+            head -c 4000 "$RUNNER_TEMP/$label-health" || true
+            echo
+            tail -100 "$RUNNER_TEMP/$label.log" || true
+            echo "QA105_DETAIL_END $label"
+          done
+          # Test the compatibility flag independently, without changing packages.
+          node -e 'const fs=require("node:fs");const c=JSON.parse(fs.readFileSync("wrangler.runtime-isolation.json"));c.compatibility_flags=[...new Set([...c.compatibility_flags,"enable_nodejs_http_modules"])];fs.writeFileSync("wrangler.runtime-http.json",JSON.stringify(c))'
+          run_probe cloudflare-http 8800 npx wrangler dev --config wrangler.runtime-http.json --ip 127.0.0.1 --port 8800
+          head -c 4000 "$RUNNER_TEMP/cloudflare-http-health" || true
+          echo
+          tail -80 "$RUNNER_TEMP/cloudflare-http.log" || true
           echo "QA105_RUNTIME_MATRIX_FINISHED"
   read-budget-only:
     if: >-
