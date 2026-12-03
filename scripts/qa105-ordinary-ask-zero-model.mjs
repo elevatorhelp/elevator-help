@@ -233,12 +233,16 @@ async function probe(){
    const page=questions.indexOf(question)+1;
    const section=page===1?"1.2.3":"2.4.6";
    const expectedAnswer=page===1?"Synthetischer QA-Verweis.":"Riferimento sintetico QA.";
-   if(valid.status!==200||valid.body?.mode!=="internal_evidence"||
-      valid.body?.answer!==expectedAnswer||
-      !Array.isArray(valid.body?.sources)||valid.body.sources.length!==1||
-      valid.body.sources[0].page!==page||valid.body.sources[0].section!==section||
-      typeof valid.body.sources[0].title!=="string")
-     denied("ORDINARY_ASK_MOCK_CITATION_FAILED");
+   const prefix=page===1?"DE_":"IT_";
+   if(valid.status!==200)denied(prefix+"HTTP_"+valid.status);
+   if(valid.body?.mode!=="internal_evidence")denied(prefix+"MODE_MISMATCH");
+   if(valid.body?.answer!==expectedAnswer)denied(prefix+"ANSWER_MISMATCH");
+   if(!Array.isArray(valid.body?.sources))denied(prefix+"SOURCES_MISSING");
+   if(valid.body.sources.length!==1)denied(prefix+"SOURCE_COUNT_MISMATCH");
+   if(valid.body.sources[0].page!==page)denied(prefix+"PAGE_MISMATCH");
+   if(valid.body.sources[0].section!==section)denied(prefix+"SECTION_MISMATCH");
+   if(typeof valid.body.sources[0].title!=="string")denied(prefix+"TITLE_MISSING");
+
   }
  }finally{
   if(frontendSessionId)await revokeSession(frontendSessionId);
