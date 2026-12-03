@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       confirmation:
-        description: "Type QA105_REAL_TEST_CLERK_ZERO_MODEL; explicit TEST only"
+        description: "QA105_REAL_TEST_CLERK_ZERO_MODEL (free) or QA105_APPROVE_FOUR_GEMINI_CALLS (paid, max 4)"
         required: true
         type: string
 permissions:
@@ -57,4 +57,53 @@ jobs:
         run: npm run cf:build
       - name: Ordinary ask TEST authentication and no-model fail-closed proof
         run: bash scripts/qa105-ordinary-ask-zero-model.sh
+  bounded-paid-ordinary-ask:
+    if: >-
+      github.repository == 'elevatorhelp/elevator-help' &&
+      github.ref == 'refs/heads/qa/issue105-ordinary-ask-zero-model' &&
+      github.event_name == 'workflow_dispatch' &&
+      inputs.confirmation == 'QA105_APPROVE_FOUR_GEMINI_CALLS'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: qa-clerk-positive
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      QA105_CLERK_TEST_SECRET_KEY: ${{ secrets.QA105_CLERK_TEST_SECRET_KEY }}
+      QA105_CLERK_TEST_USER_ID: ${{ secrets.QA105_CLERK_TEST_USER_ID }}
+      QA105_POSITIVE_CONFIRMATION: QA105_APPROVE_FOUR_GEMINI_CALLS
+      QA105_POSITIVE_EVENT_TRIGGER: ${{ github.event.head_commit.message }}
+    steps:
+      - name: Checkout isolated QA-only branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Node 22
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: "22"
+          cache: npm
+      - name: Install pinned dependencies
+        run: npm ci
+      - name: Verify secrets and QA bindings before Worker build (never print values)
+        run: |
+          set -euo pipefail
+          bash -n scripts/qa105-ordinary-ask-paid.sh
+          node --check scripts/qa105-ordinary-ask-paid.mjs
+          test -z "${QA105_PAID_APPROVAL:-}"
+          test -z "${QA105_PAID_GEMINI_KEY:-}"
+          test -z "${GEMINI_API_KEY:-}"
+          test -z "${GEMINI_BENCHMARK_API_KEY:-}"
+          test -z "${CLERK_SECRET_KEY:-}"
+          test -z "${QA105_CLERK_TEST_SESSION_JWT:-}"
+          export QA105_PRIVATE_DEV_VARS="$RUNNER_TEMP/preflight-only/.dev.vars"
+          # Paid secret is only available to the final, explicitly approved step.
+      - name: Offline exact page and section citation regression
+        run: node --experimental-strip-types scripts/test-grounded-citations.mjs
+      - name: Offline four-slot budget regression
+        run: node --experimental-strip-types scripts/test-qa105-ordinary-budget.mjs
+      - name: Compile QA Worker without Production deployment
+        run: npm run cf:build
+      - name: Bounded real DE IT model citation test
+        env:
+          QA105_ORDINARY_GEMINI_KEY: ${{ secrets.QA105_PAID_GEMINI_KEY }}
+        run: bash scripts/qa105-ordinary-ask-paid.sh
 
