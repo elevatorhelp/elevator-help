@@ -356,8 +356,9 @@ export async function routeQuestion(
   question: string,
   context: RouterContextItem[] = [],
   fetchImpl: FetchLike = fetch,
+  apiKeyOverride?: string,
 ): Promise<RouterResult> {
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = apiKeyOverride ?? process.env.GEMINI_API_KEY;
   if (!apiKey) {
     const fallback = deterministicStandardsRoute(question);
     if (fallback) return fallback;
