@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       confirmation:
-        description: "QA105_REAL_TEST_CLERK_ZERO_MODEL (free) or QA105_APPROVE_FOUR_GEMINI_CALLS (paid, max 4) or QA105_READ_BUDGET_ONLY or QA105_OFFLINE_SECURITY_CHECK"
+        description: "QA105_REAL_TEST_CLERK_ZERO_MODEL (free) or QA105_APPROVE_FOUR_GEMINI_CALLS (paid, max 4) or QA105_READ_BUDGET_ONLY or QA105_OFFLINE_SECURITY_CHECK or QA105_SECURITY_PATCH_PREVIEW"
         required: true
         type: string
 permissions:
@@ -142,6 +142,46 @@ jobs:
           done
       - name: Compile QA Worker without deployment
         run: npm run cf:build
+  security-patch-preview:
+    if: >-
+      github.repository == 'elevatorhelp/elevator-help' &&
+      github.ref == 'refs/heads/qa/issue105-ordinary-ask-zero-model' &&
+      github.event_name == 'workflow_dispatch' &&
+      inputs.confirmation == 'QA105_SECURITY_PATCH_PREVIEW'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: "22"
+          cache: npm
+      - name: Resolve targeted security upgrades without lifecycle scripts
+        run: |
+          set -euo pipefail
+          npm pkg set dependencies.next=16.5.0 devDependencies.@opennextjs/cloudflare=1.20.19
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          npm audit fix --package-lock-only --ignore-scripts --no-fund || true
+          git diff --stat
+          node -e 'const p=require("./package.json");const l=require("./package-lock.json");console.log(JSON.stringify({direct:p.dependencies,dev:p.devDependencies,resolved:Object.fromEntries(["next","@opennextjs/cloudflare","wrangler","cross-spawn","undici","ws"].map(n=>[n,l.packages["node_modules/"+n]?.version]))},null,2))'
+      - name: Audit candidate before executing installed code
+        run: |
+          set -euo pipefail
+          rc=0
+          npm audit --json > "$RUNNER_TEMP/qa105-candidate-audit.json" || rc=$?
+          node -e 'const r=require(process.argv[1]);if(!r.metadata?.vulnerabilities||r.error)process.exit(2);console.log(JSON.stringify({summary:r.metadata.vulnerabilities,findings:Object.entries(r.vulnerabilities||{}).map(([name,v])=>({name,severity:v.severity,range:v.range,fixAvailable:v.fixAvailable}))},null,2))' "$RUNNER_TEMP/qa105-candidate-audit.json"
+          test "$rc" -le 1
+      - name: Publish candidate lockfile for review, not deployment
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa105-security-patch-candidate
+          path: |
+            package.json
+            package-lock.json
+          retention-days: 7
+          if-no-files-found: error
   read-budget-only:
     if: >-
       github.repository == 'elevatorhelp/elevator-help' &&
