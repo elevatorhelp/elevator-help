@@ -74,9 +74,18 @@ for i in $(seq 1 30);do
 done
 [[ "$ready" == 1 ]] || {
  # Output fixed diagnostic labels only, never raw logs or secrets.
- python3 - "$ROOT/worker.log" <<'PY'
-import re,sys
+ python3 - "$ROOT/worker.log" "$ROOT/readiness-response" <<'PY'
+import re,sys,json,os
 s=open(sys.argv[1],errors="replace").read()
+body=open(sys.argv[2],errors="replace").read() if os.path.exists(sys.argv[2]) else ""
+try:
+ obj=json.loads(body)
+ print("QA105_RESPONSE_JSON_OBJECT="+str(isinstance(obj,dict)).lower())
+except Exception: print("QA105_RESPONSE_JSON_OBJECT=false")
+# Only emit fixed labels, not arbitrary response or error strings.
+for label,pattern in [("CONTEXT_MISSING",r"getCloudflareContext|Cloudflare context|cloudflare context"),("CONFIG_DENIED",r"QA configuration denied"),("AUTH_CONFIG",r"authentication.{0,30}configur|CLERK_SECRET_KEY"),("NEXT_INTERNAL",r"Internal Server Error|NEXT_HTTP_ERROR"),("MODULE_ERROR",r"Cannot find module|Module not found"),("TYPE_ERROR",r"TypeError|is not a function|Cannot read properties"),("REFERENCE_ERROR",r"ReferenceError|is not defined"),("CF_1101",r"1101|Worker threw exception"),("CF_1102",r"1102|resource limit"),("COMPATIBILITY",r"compatibility.flag|compatibility.date|nodejs_compat"),("OPENNEXT",r"OpenNext|open-next"),("ASSETS",r"ASSETS|asset binding"),("ASK_FAILURE",r"ASK_FAILURE"),("ENV_ERROR",r"process.env|environment variable"),("CRYPTO",r"crypto|subtle"),("DYNAMIC_IMPORT",r"dynamic import|import\(\)")]:
+ if re.search(pattern,body,re.I):print("QA105_RESPONSE_"+label)
+
 for label,pattern in [
  ("REMOTE_DEV_UNSUPPORTED",r"remote.{0,60}(?:not supported|deprecated|removed|unsupported)"),
  ("REMOTE_SESSION_ERROR",r"(?:remote preview|preview session|remote session).{0,80}(?:failed|error|unable)"),
