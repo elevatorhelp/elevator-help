@@ -40,7 +40,9 @@ function guard(){
    denied("NON_QA_BINDINGS");
  if(typeof paidKey!=="string"||!paidKey.trim())denied("PAID_KEY_NOT_INJECTED");
  // Treat provider credentials as opaque tokens; do not assume a legacy prefix.
- if(!/^[A-Za-z0-9_-]{20,4096}$/.test(paidKey))denied("PAID_KEY_FORMAT_INVALID");
+ // Never print or classify secret contents beyond safe serialization checks.
+ // Provider authentication is authoritative; credentials are opaque.
+ if(paidKey.length>4096||/[\x00-\x1f\x7f]/.test(paidKey))denied("PAID_KEY_CONTROL_CHARACTER_OR_TOO_LONG");
  if(typeof secret!=="string"||!/^sk_test_[A-Za-z0-9_-]{12,}$/.test(secret)||
     !/^user_[A-Za-z0-9]{8,100}$/.test(identity||""))
    denied("REVIEWED_CLERK_TEST_SECRETS_MISSING");
