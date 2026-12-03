@@ -164,6 +164,9 @@ jobs:
           npm pkg set dependencies.next=16.5.0 devDependencies.@opennextjs/cloudflare=1.20.19
           npm install --package-lock-only --ignore-scripts --no-audit --no-fund
           npm audit fix --package-lock-only --ignore-scripts --no-fund || true
+          npm pkg set 'overrides.undici@6=6.29.1' overrides.terser=5.51.3
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+
           git diff --stat
           node -e 'const p=require("./package.json");const l=require("./package-lock.json");console.log(JSON.stringify({direct:p.dependencies,dev:p.devDependencies,resolved:Object.fromEntries(["next","@opennextjs/cloudflare","wrangler","cross-spawn","undici","ws"].map(n=>[n,l.packages["node_modules/"+n]?.version]))},null,2))'
       - name: Audit candidate before executing installed code
@@ -173,6 +176,16 @@ jobs:
           npm audit --json > "$RUNNER_TEMP/qa105-candidate-audit.json" || rc=$?
           node -e 'const r=require(process.argv[1]);if(!r.metadata?.vulnerabilities||r.error)process.exit(2);console.log(JSON.stringify({summary:r.metadata.vulnerabilities,findings:Object.entries(r.vulnerabilities||{}).map(([name,v])=>({name,severity:v.severity,range:v.range,fixAvailable:v.fixAvailable}))},null,2))' "$RUNNER_TEMP/qa105-candidate-audit.json"
           test "$rc" -le 1
+      - name: Build and verify candidate without model or deployment
+        run: |
+          set -euo pipefail
+          npm ci
+          npm audit --omit=dev --audit-level=moderate
+          npm audit --audit-level=high
+          npm run cf:build
+          node --experimental-strip-types scripts/test-qa105-route-validation.mjs
+          node --experimental-strip-types scripts/test-qa105-ordinary-budget.mjs
+          node --experimental-strip-types scripts/test-grounded-citations.mjs
       - name: Publish candidate lockfile for review, not deployment
         uses: actions/upload-artifact@v4
         with:
