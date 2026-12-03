@@ -800,7 +800,7 @@ export async function POST(request: NextRequest) {
             qaRestricted ? undefined : multilingualRetrievalFromEnv(env, key, retrievalFetch),
             (env as any).CORTEX_DB,
           );
-          if (qaPaid && qaCase) evidence = evidence.filter(item =>
+          if (qaRestricted && qaCase) evidence = evidence.filter(item =>
             item.citation && item.text.includes(qaCase.code) && item.text.includes(qaCase.section));
           if (evidence.length) {
             const excerpts = evidence
@@ -809,7 +809,7 @@ export async function POST(request: NextRequest) {
             const p = `${basePrompt(effective, history, false)}\n\nRETRIEVED INTERNAL SOURCE EVIDENCE:\n${excerpts}\n\nThese are raw source excerpts, not independently verified facts. Answer only claims supported by these excerpts. For each material factual claim, supply an exact supporting quote from the relevant excerpt. If the excerpts do not answer the question, return an empty answer. Exact normative/safety-critical numerical limits require the standards verifier path. A fault-code meaning or operational instruction explicitly stated in a matching manufacturer source excerpt may be answered, but attribute it naturally to the available source and do not add unsupported steps. Do not call an excerpt a manual, official documentation, or manufacturer documentation unless the excerpt itself establishes that provenance. When the question contains a fault code, at least one evidence quote MUST include the exact code plus enough surrounding source words to support the meaning. Never reveal internal files, storage, retrieval, filenames, scores or document names.\nReturn ONLY JSON: {"answer":"user-facing answer or empty string","evidence":[{"index":1,"quote":"exact verbatim substring from that evidence"}]}. Do not include quotes or indices in the user-facing answer.`;
             const qaIndex = qaCase ? evidence.findIndex(item =>
               item.text.includes(qaCase.code) && item.text.includes(qaCase.section) && item.citation) : -1;
-            if (qaMock) qaFailure = qaIndex < 0 ? "QA105_EXACT_EVIDENCE_MISSING" : "QA105_GROUNDING_REJECTED";
+            if (qaRestricted) qaFailure = qaIndex < 0 ? "QA105_EXACT_EVIDENCE_MISSING" : "QA105_GROUNDING_REJECTED";
             const raw = qaMock && qaCase ? JSON.stringify({
               answer: qaCase.language === "de" ? "Synthetischer QA-Verweis." : "Riferimento sintetico QA.",
               evidence: qaIndex < 0 ? [] : [{index:qaIndex+1,quote:evidence[qaIndex].text}],
@@ -840,7 +840,7 @@ export async function POST(request: NextRequest) {
           }
         } catch (e) {
           internalEvidenceAttemptedButUnavailable = true;
-          if (qaMock) qaFailure = "QA105_RETRIEVAL_EXCEPTION";
+          if (qaRestricted) qaFailure = qaFailure === "QA105_GROUNDING_REJECTED" ? "QA105_MODEL_OR_GROUNDING_EXCEPTION" : "QA105_RETRIEVAL_EXCEPTION";
           console.error(
             "Internal retrieval unavailable; falling through safely:",
             e,
