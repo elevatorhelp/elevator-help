@@ -763,6 +763,7 @@ export async function POST(request: NextRequest) {
         route?.evidenceNeed === "internal" ||
         (route && shouldTryInternalRetrieval(route));
       let internalEvidenceAttemptedButUnavailable = false;
+      let qaFailure = "QA105_RETRIEVAL_EMPTY";
       if (wantsInternal) {
         try {
           const env = publishedArchiveEnv(getCloudflareContext().env as any);
@@ -781,6 +782,7 @@ export async function POST(request: NextRequest) {
             const p = `${basePrompt(effective, history, false)}\n\nRETRIEVED INTERNAL SOURCE EVIDENCE:\n${excerpts}\n\nThese are raw source excerpts, not independently verified facts. Answer only claims supported by these excerpts. For each material factual claim, supply an exact supporting quote from the relevant excerpt. If the excerpts do not answer the question, return an empty answer. Exact normative/safety-critical numerical limits require the standards verifier path. A fault-code meaning or operational instruction explicitly stated in a matching manufacturer source excerpt may be answered, but attribute it naturally to the available source and do not add unsupported steps. Do not call an excerpt a manual, official documentation, or manufacturer documentation unless the excerpt itself establishes that provenance. When the question contains a fault code, at least one evidence quote MUST include the exact code plus enough surrounding source words to support the meaning. Never reveal internal files, storage, retrieval, filenames, scores or document names.\nReturn ONLY JSON: {"answer":"user-facing answer or empty string","evidence":[{"index":1,"quote":"exact verbatim substring from that evidence"}]}. Do not include quotes or indices in the user-facing answer.`;
             const qaIndex = qaCase ? evidence.findIndex(item =>
               item.text.includes(qaCase.code) && item.text.includes(qaCase.section) && item.citation) : -1;
+            if (qaMock) qaFailure = qaIndex < 0 ? "QA105_EXACT_EVIDENCE_MISSING" : "QA105_GROUNDING_REJECTED";
             const raw = qaCase ? JSON.stringify({
               answer: qaCase.language === "de" ? "Synthetischer QA-Verweis." : "Riferimento sintetico QA.",
               evidence: qaIndex < 0 ? [] : [{index:qaIndex+1,quote:evidence[qaIndex].text}],
@@ -811,13 +813,14 @@ export async function POST(request: NextRequest) {
           }
         } catch (e) {
           internalEvidenceAttemptedButUnavailable = true;
+          if (qaMock) qaFailure = "QA105_RETRIEVAL_EXCEPTION";
           console.error(
             "Internal retrieval unavailable; falling through safely:",
             e,
           );
         }
       }
-      if (qaMock) return NextResponse.json({error:"QA citation not verified."},{status:409});
+      if (qaMock) return NextResponse.json({error:"QA citation not verified.",diagnosticCode:qaFailure},{status:409});
       const wantsWeb = shouldUsePublicWebFallback({
         evidenceNeed: route?.evidenceNeed,
         explicitWebRequest: needsPublicWeb(effective),
@@ -892,7 +895,7 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    if (qaMock) return NextResponse.json({error:"QA routing not verified."},{status:409});
+    if (qaMock) return NextResponse.json({error:"QA routing not verified.",diagnosticCode:"QA105_ROUTING_MISSING"},{status:409});
     if (needsPublicWeb(question)) {
       try {
         const p = `${basePrompt(question, history, false)}\n\nPUBLIC WEB MODE:\n- Use Google Search grounding because this turn explicitly needs current/online evidence. Prefer official primary sources. Do not expose a routine source list.`;
