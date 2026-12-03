@@ -319,6 +319,11 @@ jobs:
           head -c 4000 "$RUNNER_TEMP/cloudflare-http-health" || true
           echo
           tail -80 "$RUNNER_TEMP/cloudflare-http.log" || true
+          QA105_MANIFEST_PATCH_TEST=true node scripts/qa105-inline-functions-manifest.mjs
+          run_probe cloudflare-patched 8801 npx wrangler dev --config wrangler.runtime-isolation.json --ip 127.0.0.1 --port 8801
+          tail -80 "$RUNNER_TEMP/cloudflare-patched.log" || true
+          node -e 'const fs=require("node:fs");const h=JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP+"/cloudflare-patched-health"));const a=JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP+"/cloudflare-patched-ask"));if(h.marker!=="QA105_RUNTIME_HEALTH"||h.ok!==true||a.error!=="Authentication is temporarily unavailable.")process.exit(1)'
+          echo "PASS:QA105_PATCHED_RUNTIME_HEALTH_AND_FAIL_CLOSED_AUTH"
           echo "QA105_RUNTIME_MATRIX_FINISHED"
   read-budget-only:
     if: >-
