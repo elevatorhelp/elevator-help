@@ -1,0 +1,61 @@
+name: PR129 exact isolated D1 integration
+on:
+  push:
+    branches: [qa/pr129-cloudflare-d1-adapter-20261210]
+    paths: [.github/workflows/qa-pr129-remote-binding.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qa-pr129-isolated-d1-one-shot
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: >-
+      github.repository == 'elevatorhelp/elevator-help' &&
+      github.ref == 'refs/heads/qa/pr129-cloudflare-d1-adapter-20261210' &&
+      github.event.head_commit.message == 'test: verify PR129 D1 using corrected Wrangler binding'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      WRANGLER_SEND_METRICS: 'false'
+      WRANGLER_LOG: error
+    steps:
+      - name: Checkout one reviewed QA harness commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Attest the exact approved application tree
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = 5790163106fa6045cb761d54280a7f3034fa9533
+          test "$(git rev-parse 'HEAD^^{tree}')" = 1fb6c5e3d6a5781f816585eb6e9c754a3ec3360e
+          test "$(git diff --name-only HEAD^ HEAD)" = $'.github/workflows/qa-pr129-remote-binding.yml\nscripts/qa-pr129-remote-binding.mjs'
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '22'
+      - name: Compile the reviewed Worker without provider keys
+        run: |
+          set -euo pipefail
+          npm ci
+          npm run cf:build
+          cat > .open-next/wrangler.pr129-qa.json <<'CONFIG'
+          {"name":"elevator-help-archive-pr129-qa","main":"./worker.js","compatibility_date":"2026-08-23","compatibility_flags":["nodejs_compat"],"workers_dev":false,"preview_urls":false,"assets":{"directory":"./assets","binding":"ASSETS"}}
+          CONFIG
+          npx --no-install wrangler deploy --dry-run --config .open-next/wrangler.pr129-qa.json --outdir "$PWD/.open-next/dec10-qa-deploy"
+          test -s .open-next/dec10-qa-deploy/worker.js
+          node scripts/qa-pr129-remote-binding.mjs
+      - name: Check exact app against one sealed QA database, no deployment
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          if ! node scripts/qa-pr129-remote-binding.mjs --real-isolated-d1 > "$RUNNER_TEMP/qa-pr129.log" 2>&1; then
+            grep -E '^QA_PR129_FAILED:[a-z_]+$' "$RUNNER_TEMP/qa-pr129.log" || echo 'QA_PR129_FAILED:runner'
+            exit 1
+          fi
+          grep -Fx 'PASS: exact application with real isolated D1 and zero provider requests.' "$RUNNER_TEMP/qa-pr129.log"
