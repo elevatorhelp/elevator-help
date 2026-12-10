@@ -1,3 +1,4 @@
+import { createArchiveTextPilot } from "../../lib/archive-text-pilot";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { NextRequest, NextResponse } from "next/server";
 import { routeQuestion } from "../../lib/router";
@@ -10,6 +11,7 @@ import {
   shouldTryInternalRetrieval,
 } from "../../lib/internal-retrieval";
 import { requiresStandardSafetyCheck } from "../../lib/query-policy";
+import { standardFreshnessLanguage, unconfirmedEditionAnswer, unconfirmedStandardAnswer } from "../../lib/standard-edition-policy";
 import { multilingualRetrievalFromEnv } from "../../lib/retrieval-backend";
 import { publishedArchiveEnv } from "../../lib/ingestion-published-reader";
 import { addWebSourceLabel } from "../../lib/source-label";
@@ -92,7 +94,7 @@ function historyText(h: HistoryItem[]) {
     .join("\n");
 }
 function basePrompt(q: string, h: HistoryItem[], unverified = false) {
-  return `${domainIdentityPrompt()}\nPRIMARY BEHAVIOR:\n- Understand natural, misspelled, incomplete, shorthand and mixed-language input.\n- Reply naturally in the language the user is using now. Preserve technical identifiers, manufacturer names and fault codes.\n- Maintain conversational context when relevant. Ordinary conversation works directly without retrieval.\n- Never expose internal filenames, storage locations, archive/Drive links or implementation details.\nTECHNICAL SAFETY / EVIDENCE:\n- Never invent any protected claim (${protectedClaimsPrompt()}).\n- If an exact source-specific or normative fact cannot be verified from evidence supplied by the application, say that the exact point cannot currently be verified.\n- Do not pretend retrieval succeeded when it did not.\n- When asked where a previous answer came from, use only the explicit response-provenance marker in RECENT CONVERSATION. If no marker is present, say that its provenance cannot be determined; never claim that manuals or internal documents were checked merely from your general knowledge.\n${unverified ? "- A specialist retrieval tool failed or returned no verified evidence for this turn. Do not present the requested specialist fact as verified or claim that manuals, catalogs, an internal library, or the web were checked." : ""}\nRECENT CONVERSATION:\n${historyText(h) || "(none)"}\nCURRENT USER MESSAGE:\n${q}\nReturn only the answer to the user.`;
+  return `${domainIdentityPrompt()}\nPRIMARY BEHAVIOR:\n- Understand natural, misspelled, incomplete, shorthand and mixed-language input.\n- Reply naturally in the language the user is using now. Preserve technical identifiers, manufacturer names and fault codes.\n- Maintain conversational context when relevant. Ordinary conversation works directly without retrieval.\n- Do not say or imply that Elevator.help has an archive, internal library, or private knowledge base. Do not expose internal filenames, storage locations, links or retrieval details. Name only the verified source itself when relevant, not how it was found.\nTECHNICAL SAFETY / EVIDENCE:\n- Never invent any protected claim (${protectedClaimsPrompt()}).\n- If an exact source-specific or normative fact cannot be verified from evidence supplied by the application, say that the exact point cannot currently be verified.\n- Do not pretend retrieval succeeded when it did not.\n- When asked where a previous answer came from, use only the explicit response-provenance marker in RECENT CONVERSATION. If no marker is present, say that its provenance cannot be determined; never claim that manuals or internal documents were checked merely from your general knowledge.\n${unverified ? "- A specialist retrieval tool failed or returned no verified evidence for this turn. Do not present the requested specialist fact as verified or claim that manuals, catalogs, an internal library, or the web were checked." : ""}\nRECENT CONVERSATION:\n${historyText(h) || "(none)"}\nCURRENT USER MESSAGE:\n${q}\nReturn only the answer to the user.`;
 }
 type GeminiCallResult = {
   text: string;
@@ -425,6 +427,43 @@ export async function POST(request: NextRequest) {
       console.error("Web learning candidate could not be recorded", error);
     }
   };
+  const standardsWebFallback = async (
+    query: string,
+    history: HistoryItem[],
+    key: string,
+    language: string | null | undefined,
+    fetchImpl: FetchLike,
+    checkedStandards?: unknown,
+  ) => {
+    try {
+      const prompt = `${basePrompt(query, history)}
+
+STANDARD WEB FALLBACK:
+- Research only; prefer the issuer or an official publication. Do not supply a likely value, clause or safety instruction from memory.
+- Only consider a claim supported when a primary source verifies the exact edition, clause and requirement.
+- If evidence is insufficient, say it cannot be verified without guessing.`;
+      const result = await callGeminiResult(prompt, key, true, fetchImpl);
+      const searched = result.webResearch.queries.length > 0;
+      await rememberWebResearch(result.webResearch);
+      // Search grounding metadata alone does not attest that an exact normative
+      // value, edition or clause is supported. Never publish generated guesses.
+      const answer = unconfirmedStandardAnswer(language);
+      return answerJson({
+        answer: searched ? addWebSourceLabel(answer, language) : answer,
+        sources: [],
+        mode: searched ? "standards_web_fallback" : "standards_unverified",
+        standardsChecked: checkedStandards,
+      });
+    } catch (error) {
+      console.warn("Standards web fallback unavailable", { type: (error as Error)?.name });
+      return answerJson({
+        answer: unconfirmedStandardAnswer(language),
+        sources: [],
+        mode: "standards_unverified",
+        standardsChecked: checkedStandards,
+      });
+    }
+  };
   try {
     const authorization = await authorizeChatRequest(request);
     if (!authorization.ok) {
@@ -455,8 +494,10 @@ export async function POST(request: NextRequest) {
     const history = normalizeHistory(
       body?.history ?? body?.messages ?? body?.conversation,
     );
-    const env = publishedArchiveEnv(getCloudflareContext().env as any);
+    const rawEnv = getCloudflareContext().env as any;
+    const env = publishedArchiveEnv(rawEnv);
     runtimeEnv = env;
+    const archiveTextPilot = createArchiveTextPilot(rawEnv, authorization.userId);
     const requesterKey =
       authorization.userId ||
       request.headers.get("cf-connecting-ip") ||
@@ -505,6 +546,14 @@ export async function POST(request: NextRequest) {
         sources: [],
         mode: "clarification",
       }, false);
+    const freshnessLanguage = standardFreshnessLanguage(question);
+    if (freshnessLanguage && requiresStandardSafetyCheck(question)) {
+      return answerJson({
+        answer: unconfirmedEditionAnswer(freshnessLanguage),
+        sources: [],
+        mode: "standards_edition_unverified",
+      });
+    }
     const key = process.env.GEMINI_API_KEY;
     // QA-only Cloudflare bindings MUST NOT proxy a question into the public
     // Production answer route when an isolated QA worker has zero AI keys.
@@ -590,7 +639,10 @@ export async function POST(request: NextRequest) {
           const env = publishedArchiveEnv(getCloudflareContext().env as any);
           const result = await answerStandardsQuestion(
             effective,
-            route,
+            {
+              ...route,
+              archiveTextSearch: archiveTextPilot,
+            },
             key,
             (env as any).AI,
             (env as any).VECTORIZE,
@@ -599,6 +651,10 @@ export async function POST(request: NextRequest) {
             retrievalFetch,
             (env as any).CORTEX_DB,
           );
+          if (result.currentEditionUnverified)
+            return answerJson({
+              answer: result.answer, sources: [], mode: "standards_edition_unverified",
+            });
           if (result.sufficient)
             return answerJson({
               answer: result.answer,
@@ -606,38 +662,13 @@ export async function POST(request: NextRequest) {
               mode: "standards_verified",
               standardsChecked: result.checkedStandards,
             });
-          const p = `${basePrompt(effective, history, false)}\n\nSTANDARD WEB FALLBACK:\n- First form the best technical candidate answer from your elevator knowledge. Then use Google Search to verify the exact normative claim against credible public sources.\n- Do not mention any internal library, archive, retrieval, index, database, missing document, or search mechanics.\n- If public evidence supports the exact claim, answer naturally and append exactly: Web-based\n- If public evidence is insufficient or conflicting, give the likely answer only as explicitly uncertain, say that sufficient evidence was not found to confirm it, and append exactly: Web-based\n- Never turn an unverified normative number into a certain fact.\n- Reply in the user's language.`;
-          const web = await safeWebAnswer(
-            p,
-            key,
-            route?.questionLanguage,
-            geminiFetch,
-          );
-          await rememberWebResearch(web.webResearch);
-          return answerJson({
-            answer: web.answer,
-            sources: [],
-            mode: "standards_web_fallback",
-            standardsChecked: result.checkedStandards,
-          });
+          return standardsWebFallback(effective, history, key, route?.questionLanguage, geminiFetch, result.checkedStandards);
         } catch (e) {
           console.error(
             "Standards verification unavailable; using web fallback:",
             e,
           );
-          const p = `${basePrompt(effective, history, false)}\n\nSTANDARD WEB FALLBACK:\n- Give your best technical candidate, then use Google Search to verify the exact normative claim.\n- Do not mention internal systems or search mechanics.\n- If verified, answer naturally and append exactly: Web-based\n- If not sufficiently verified, state the likely answer as uncertain and say sufficient evidence was not found, then append exactly: Web-based\n- Reply in the user's language.`;
-          const web = await safeWebAnswer(
-            p,
-            key,
-            route?.questionLanguage,
-            geminiFetch,
-          );
-          await rememberWebResearch(web.webResearch);
-          return answerJson({
-            answer: web.answer,
-            sources: [],
-            mode: "standards_web_fallback",
-          });
+          return standardsWebFallback(effective, history, key, route?.questionLanguage, geminiFetch);
         }
       }
       preRoutedRoute = route;
@@ -665,7 +696,10 @@ export async function POST(request: NextRequest) {
           const env = publishedArchiveEnv(getCloudflareContext().env as any);
           const result = await answerStandardsQuestion(
             effective,
-            route,
+            {
+              ...route,
+              archiveTextSearch: archiveTextPilot,
+            },
             key,
             (env as any).AI,
             (env as any).VECTORIZE,
@@ -674,6 +708,10 @@ export async function POST(request: NextRequest) {
             retrievalFetch,
             (env as any).CORTEX_DB,
           );
+          if (result.currentEditionUnverified)
+            return answerJson({
+              answer: result.answer, sources: [], mode: "standards_edition_unverified",
+            });
           if (route?.intent === "standard") {
             if (result.sufficient)
               return answerJson({
@@ -682,20 +720,7 @@ export async function POST(request: NextRequest) {
                 mode: "standards_verified",
                 standardsChecked: result.checkedStandards,
               });
-            const p = `${basePrompt(effective, history, false)}\n\nSTANDARD WEB FALLBACK:\n- First form the best technical candidate answer, then use Google Search to verify the exact normative claim.\n- Never mention internal library/archive/retrieval/index mechanics.\n- If verified, answer naturally. If not, mark the likely answer explicitly uncertain and say sufficient evidence was not found.\n- Append exactly: Web-based\n- Reply in the user's language.`;
-            const web = await safeWebAnswer(
-              p,
-              key,
-              route?.questionLanguage,
-              geminiFetch,
-            );
-            await rememberWebResearch(web.webResearch);
-            return answerJson({
-              answer: web.answer,
-              sources: [],
-              mode: "standards_web_fallback",
-              standardsChecked: result.checkedStandards,
-            });
+            return standardsWebFallback(effective, history, key, route?.questionLanguage, geminiFetch, result.checkedStandards);
           }
           verifiedStandardClaims = Array.isArray(result.verifiedClaims)
             ? result.verifiedClaims
@@ -766,6 +791,7 @@ export async function POST(request: NextRequest) {
         evidenceNeed: route?.evidenceNeed,
         explicitWebRequest: needsPublicWeb(effective),
         internalEvidenceMissing: internalEvidenceAttemptedButUnavailable,
+        hasVerifiedStandardClaims: verifiedStandardClaims.length > 0,
         requiredVerificationMissing: standardsVerificationUnavailable,
       });
       if (wantsWeb) {

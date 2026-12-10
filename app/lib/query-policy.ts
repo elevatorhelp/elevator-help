@@ -4,7 +4,7 @@ export function requiresStandardSafetyCheck(question: string) {
   const explicitStandard =
     extractStandardCodes(question).length > 0 ||
     /\b(DIN\s*)?(norm|normen|standard|standards|norma|normas)\b/i.test(question) ||
-    /(استاندارد|نورم|نُرم)/i.test(question);
+    /(استاندارد|نورم|نُرم|المعيار|المعايير|المواصفة|المواصفات|اللائحة)/i.test(question);
   const bindingValue =
     /\b(min(?:imum)?\.?|max(?:imum)?\.?|mínim[oa]|máxim[oa]|mindestens|höchstens|zulässig|vorgeschrieben|pflicht|erforderlich|muss|darf|permitid[oa]|obligatori[oa]|clearance|distance|distancia|separación|diameter|diámetro|durchmesser|abstand|schutzraum|refuge|guardrail)\b/i.test(
       question,

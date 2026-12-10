@@ -2,6 +2,7 @@ const WEB_SOURCE_LABELS: Record<string, string> = {
   de: "Quelle: Web-Recherche",
   en: "Source: Web research",
   es: "Fuente: búsqueda web",
+  ar: "المصدر: بحث الويب",
   fa: "منبع: جست‌وجوی وب",
 };
 
@@ -20,7 +21,7 @@ export function addWebSourceLabel(
   const clean = answer
     .trim()
     .replace(
-      /\s*(?:Web-based|Quelle:\s*Web-Recherche|Source:\s*Web research|Fuente:\s*búsqueda web|منبع:\s*جست‌وجوی وب)\s*$/iu,
+      /\s*(?:Web-based|Quelle:\s*Web-Recherche|Source:\s*Web research|Fuente:\s*búsqueda web|منبع:\s*جست‌وجوی وب|المصدر:\s*بحث الويب)\s*$/iu,
       "",
     )
     .trim();

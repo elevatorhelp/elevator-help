@@ -16,7 +16,7 @@ assert.equal(
 assert.equal(
   shouldUsePublicWebFallback({ ...base, internalEvidenceMissing: true }),
   true,
-  "Any technical archive miss must fall back to public web research",
+  "An archive miss with no verified standards evidence must fall back to public web research",
 );
 assert.equal(
   shouldUsePublicWebFallback({ ...base, requiredVerificationMissing: true }),
@@ -24,4 +24,40 @@ assert.equal(
   "Missing required evidence must fall back to public web research",
 );
 
-console.log("PASS: Cortex archive misses consistently fall back to the web");
+const verifiedStandardsAfterGeneralMiss = {
+  ...base,
+  internalEvidenceMissing: true,
+  hasVerifiedStandardClaims: true,
+};
+
+assert.equal(
+  shouldUsePublicWebFallback(verifiedStandardsAfterGeneralMiss),
+  false,
+  "A general archive miss must not discard verified standards claims",
+);
+assert.equal(
+  shouldUsePublicWebFallback({
+    ...verifiedStandardsAfterGeneralMiss,
+    explicitWebRequest: true,
+  }),
+  true,
+  "An explicit web request remains eligible for public web",
+);
+assert.equal(
+  shouldUsePublicWebFallback({
+    ...verifiedStandardsAfterGeneralMiss,
+    evidenceNeed: "web_current",
+  }),
+  true,
+  "Requests needing current evidence remain eligible for public web",
+);
+assert.equal(
+  shouldUsePublicWebFallback({
+    ...verifiedStandardsAfterGeneralMiss,
+    requiredVerificationMissing: true,
+  }),
+  true,
+  "An unmet required verification still allows public web fallback",
+);
+
+console.log("PASS: Cortex web fallback preserves verified standards evidence");
