@@ -203,6 +203,12 @@ Deliver a **multilingual Super GPT for elevator engineering**: natural DE/EN/FA 
 | 2026-10-20 | Finish Gamma before changing GitHub repository visibility/structure. Secrets and private data protections remain immediate. | Critical confirmed security exposure requiring emergency mitigation. |
 | 2026-10-20 | No Jobbörse or commercial supplier marketplace in elevator.help. | Separate explicit product-scope decision. |
 
+### 2026-12-10 — next production release
+
+- **Answer engine:** one shared pipeline for DE, EN, FA, ES and AR. Verify evidence before answering, fall back to public sources when needed, and keep the existing localized answer markers during testing. Cite verified standards by designation, edition and clause; do not guess safety-critical values or present an unchecked edition as current.
+- **Before app-only rollout:** run routing, signed-in behavior and citation regressions; confirm the exact revision, rollback path and no additional QA spend. Do not couple the rollout to a new database migration or full indexing. Release only against evidence eligible for production use.
+- **Separate queue:** dashboard #84, Persian troubleshooting UX #75, late Map reconciliation #104, ingestion throughput and extraction #39/#40/#50/#60, and future product finder. #105 tracks exact citation acceptance. #106/#107 still gate any expanded V2 enablement.
+
 ## 5. Current verified snapshot (2026-10-20)
 
 **DONE:** PR #47 learning-PII/secret-ignore hardening; PR #48 guarded release; post-merge Build Check and production deployment success. Gemini router, Gemini multilingual embedding code, D1 exact retrieval, Vectorize, incremental Drive ingestion and fair-phase selection are implemented.
