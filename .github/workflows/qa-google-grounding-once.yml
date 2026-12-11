@@ -1,0 +1,29 @@
+name: Isolated Gemini Google grounding one request
+on:
+  push:
+    branches: [qa/google-grounding-one-request-20261211]
+    paths: [".github/workflows/qa-google-grounding-once.yml", "scripts/qa-google-grounding-once.mjs"]
+permissions:
+  contents: read
+jobs:
+  one-shot:
+    if: >-
+      github.repository == 'elevatorhelp/elevator-help' &&
+      github.event.before == 'e1ac6efa0cbecdb57e4595275daf8321af2a1a79' &&
+      github.event.head_commit.message == 'QA: approved isolated one-request Gemini grounding smoke' &&
+      github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22
+      - name: No-key preflight and real browser fixture
+        run: |
+          node --check scripts/qa-google-grounding-once.mjs
+          node --disable-warning=ExperimentalWarning scripts/qa-google-grounding-once.mjs --self-check
+      - name: Exactly one live request (no retry or output archive)
+        env:
+          QA_GEMINI_KEY: ${{ secrets.GEMINI_BENCHMARK_API_KEY }}
+        run: node --disable-warning=ExperimentalWarning scripts/qa-google-grounding-once.mjs
