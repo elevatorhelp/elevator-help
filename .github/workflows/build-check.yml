@@ -33,6 +33,7 @@ jobs:
       - name: Test standards edition and evidence policy offline
         run: |
           node scripts/test-standard-edition-policy.mjs
+          node scripts/test-standards-quote-relevance.mjs
           node scripts/test-archive-text-fallback.mjs
           node scripts/test-archive-text-pilot.mjs
           npm run test:cortex-standards

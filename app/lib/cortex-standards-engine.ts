@@ -12,6 +12,7 @@ import { searchArchiveEvidenceIndex } from "./archive-evidence-index.ts";
 import type { searchArchiveText } from "./archive-text-search.ts";
 import { standardReferenceIdentifiers } from "./reference-identifiers.ts";
 import { assertsUnverifiedEditionFreshness, standardFreshnessLanguage, unconfirmedEditionAnswer } from "./standard-edition-policy.ts";
+import { competingSectionFitsQuestionBetter, quoteFitsNumberedSection } from "./standards-quote-relevance.ts";
 
 type Evidence = {
   id: string;
@@ -307,7 +308,7 @@ function numberTokens(value: string) {
   );
 }
 
-function verifyClaims(parsed: any, evidence: Evidence[], clauses: string[]) {
+function verifyClaims(parsed: any, evidence: Evidence[], clauses: string[], question: string) {
   if (!Array.isArray(parsed?.claims)) return [] as VerifiedStandardClaim[];
   const verified: VerifiedStandardClaim[] = [];
   const seen = new Set<string>();
@@ -334,6 +335,12 @@ function verifyClaims(parsed: any, evidence: Evidence[], clauses: string[]) {
     )
       continue;
     if (clauses.length && !clauses.includes(clause)) continue;
+    if (!quoteFitsNumberedSection(selected.text, clause, quote)) continue;
+    if (!clauses.length && competingSectionFitsQuestionBetter(
+      question, clause, quote, evidence.filter((candidate) =>
+        candidate.standardCodes.some((found) => standardCodesMatch(found, standard))
+      ).map((candidate) => candidate.text),
+    )) continue;
     // A number elsewhere in a chunk (or its next clause) is not evidence
     // for the claim. Exempt only the exact citation if repeated in prose.
     const quoteNumbers = numberTokens(quote);
@@ -485,7 +492,10 @@ ${excerpts}`;
     .trim();
   const parsed = raw ? parseModelJson(raw) : null;
   const proposedClaims = Array.isArray(parsed?.claims) ? parsed.claims.length : 0;
-  const claims = verifyClaims(parsed, retrieval.evidence, retrieval.requestedClauses);
+  const claims = verifyClaims(
+    parsed, retrieval.evidence, retrieval.requestedClauses,
+    typeof route?.relevanceQuestion === "string" ? route.relevanceQuestion : question,
+  );
   recordOutcome(claims.length ? "verified" : proposedClaims ? "claims_rejected" : "no_claims", {
     proposedClaims,
     verifiedClaims: claims.length,

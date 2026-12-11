@@ -642,6 +642,7 @@ STANDARD WEB FALLBACK:
             {
               ...route,
               archiveTextSearch: archiveTextPilot,
+              relevanceQuestion: question,
             },
             key,
             (env as any).AI,
@@ -699,6 +700,7 @@ STANDARD WEB FALLBACK:
             {
               ...route,
               archiveTextSearch: archiveTextPilot,
+              relevanceQuestion: question,
             },
             key,
             (env as any).AI,
