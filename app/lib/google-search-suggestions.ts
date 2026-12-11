@@ -5,7 +5,25 @@ const attributes: Record<string, string[]> = {
   svg: ["viewbox", "width", "height", "xmlns", "fill"],
   g: ["fill", "transform", "clip-path", "fill-rule"],
   path: ["d", "fill", "transform", "fill-rule", "clip-rule"],
+  circle: ["cx", "cy", "r", "fill"],
 };
+
+// The official Google Search Grounding cookbook shows that a suggestion
+// can use Google's opaque redirect rather than a direct Search URL.
+export function isGoogleSuggestionLink(value: string) {
+  if (value.length > 6000) return false;
+  try {
+    const link = new URL(value);
+    if (link.username || link.password) return false;
+    if (link.origin === "https://www.google.com")
+      return link.pathname === "/search" && Boolean(link.searchParams.get("q"));
+    return link.origin === "https://vertexaisearch.cloud.google.com" &&
+      /^\/grounding-api-redirect\/[A-Za-z0-9_-]+={0,2}$/u.test(link.pathname) &&
+      !link.search && !link.hash;
+  } catch {
+    return false;
+  }
+}
 
 export function googleSuggestionsFragment(markup: string, document: Document) {
   if (!markup || markup.length > 64000) return null;
@@ -17,6 +35,7 @@ export function googleSuggestionsFragment(markup: string, document: Document) {
   for (const element of nodes) {
     const tag = element.localName.toLowerCase();
     if (!Object.hasOwn(attributes, tag)) return null;
+    if (tag === "circle" && element.namespaceURI !== "http://www.w3.org/2000/svg") return null;
     const allowed = attributes[tag];
     for (const attr of element.attributes) {
       const key = attr.name.toLowerCase();
@@ -35,13 +54,7 @@ export function googleSuggestionsFragment(markup: string, document: Document) {
     if (tag === "a") {
       const target = element.getAttribute("target");
       if (target && target !== "_blank" && target !== "_self") return null;
-      try {
-        const link = new URL(element.getAttribute("href") ?? "");
-        if (link.origin !== "https://www.google.com" || link.username || link.password ||
-            link.pathname !== "/search" || !link.searchParams.get("q")) return null;
-      } catch {
-        return null;
-      }
+      if (!isGoogleSuggestionLink(element.getAttribute("href") ?? "")) return null;
       links++;
     }
   }
