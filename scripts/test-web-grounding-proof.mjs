@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { hasAttributedWebSpan, unconfirmedWebAnswer } from "../app/lib/web-grounding-proof.ts";
 import { historyEvidenceLabel } from "../app/lib/fault-context.ts";
@@ -30,3 +31,8 @@ assert.match(historyEvidenceLabel("standards_web_fallback"), /did not verify/u);
 assert.match(unconfirmedWebAnswer("de-DE"), /konnte/u);
 assert.match(unconfirmedWebAnswer("ar"), /الويب/u);
 console.log("PASS: missing/forged metadata cannot produce a Web label; valid source span passes Unicode offsets");
+
+const askRoute = readFileSync(new URL("../app/api/ask/route.ts", import.meta.url), "utf8");
+assert.doesNotMatch(askRoute, /proxyProductionAnswer|https:\/\/elevator\.help\/api\/ask/u);
+assert.doesNotMatch(askRoute, /recordWebResearchCandidate|rememberWebResearch/u);
+console.log("PASS: standalone preview does not forward to Production or learn from grounded web replies.");
