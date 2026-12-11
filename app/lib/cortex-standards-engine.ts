@@ -9,7 +9,10 @@ import {
   standardCodesMatch,
 } from "./standard-identifiers.ts";
 import { searchArchiveEvidenceIndex } from "./archive-evidence-index.ts";
+import type { searchArchiveText } from "./archive-text-search.ts";
 import { standardReferenceIdentifiers } from "./reference-identifiers.ts";
+import { assertsUnverifiedEditionFreshness, standardFreshnessLanguage, unconfirmedEditionAnswer } from "./standard-edition-policy.ts";
+import { competingSectionFitsQuestionBetter, quoteFitsNumberedSection } from "./standards-quote-relevance.ts";
 
 type Evidence = {
   id: string;
@@ -84,7 +87,7 @@ function evidenceFromMatch(match: any): Evidence | null {
   };
 }
 
-function evidenceFromArchiveRow(row: any): Evidence | null {
+function evidenceFromArchiveRow(row: any, eligibleSnapshot = false): Evidence | null {
   const text = String(row?.text || "").trim();
   if (!text) return null;
   const sourceName = [row?.file_name, row?.source_path]
@@ -94,8 +97,12 @@ function evidenceFromArchiveRow(row: any): Evidence | null {
     .split(",")
     .map((item) => item.trim())
     .filter(Boolean);
+  // The sealed pilot snapshot is curated outside ingestion. Its attributed
+  // reference can represent official publications not shaped like a standard.
+  const curated = eligibleSnapshot && typeof row?.public_reference === "string"
+    ? row.public_reference.trim() : "";
   const standardCodes = [
-    ...new Set([...labels, ...extractStandardCodes(`${sourceName} ${text}`)]),
+    ...new Set([...labels, ...extractStandardCodes(`${sourceName} ${text}`), ...(curated ? [curated] : [])]),
   ];
   if (!standardCodes.length) return null;
   return {
@@ -126,7 +133,7 @@ async function searchExactArchiveEvidence(
       60,
     );
     return rows
-      .map(evidenceFromArchiveRow)
+      .map((row: any) => evidenceFromArchiveRow(row))
       .filter((item: Evidence | null): item is Evidence => Boolean(item));
   } catch (error) {
     console.warn("Cortex exact archive index unavailable", error);
@@ -186,7 +193,10 @@ async function searchEvidence(
   // that address produced evidence, avoid a noisy semantic search entirely.
   const backends = exactEvidence.length
     ? []
-    : await createQueryBackends(queries, ai, vectorize, multilingual);
+    : await createQueryBackends(queries, ai, vectorize, multilingual).catch(() => {
+        console.info("Standards vector retrieval unavailable");
+        return [];
+      });
   const matches: any[] = [];
   const seen = new Set<string>();
 
@@ -226,16 +236,52 @@ async function searchEvidence(
     }
   }
 
-  const evidence = [...exactEvidence, ...matches.map(evidenceFromMatch)]
+  const lexicalLookup =
+    typeof route?.archiveTextSearch === "function"
+      ? route.archiveTextSearch as (question: string, concepts: string[]) => ReturnType<typeof searchArchiveText>
+      : undefined;
+  const lexicalRows =
+    !exactEvidence.length && lexicalLookup
+      ? await lexicalLookup(
+          question,
+          [route?.topics, route?.components]
+            .flatMap((value) => Array.isArray(value) ? value : [])
+            .filter((value): value is string => typeof value === "string"),
+        )
+      : [];
+  const lexicalEvidence = lexicalRows
+    .map((row: any) => evidenceFromArchiveRow(row, true))
+    .filter((item): item is Evidence => Boolean(item))
+    .filter((item) => belongsToRequestedStandard(item, requested));
+  const orderEvidence = (a: Evidence, b: Evidence) => {
+    const aClause = requestedClauses.some((clause) => a.text.includes(clause));
+    const bClause = requestedClauses.some((clause) => b.text.includes(clause));
+    if (aClause !== bClause) return aClause ? -1 : 1;
+    return b.score - a.score;
+  };
+  const semanticEvidence = matches.map(evidenceFromMatch)
     .filter((item): item is Evidence => Boolean(item))
     .filter((item) => belongsToRequestedStandard(item, requested))
-    .sort((a, b) => {
-      const aClause = requestedClauses.some((clause) => a.text.includes(clause));
-      const bClause = requestedClauses.some((clause) => b.text.includes(clause));
-      if (aClause !== bClause) return aClause ? -1 : 1;
-      return b.score - a.score;
-    })
-    .slice(0, 18);
+    .sort(orderEvidence);
+  // BM25 and vector scores are not comparable. Give both sources room in
+  // the existing excerpt budget; do not make a second verification call.
+  const blended: Evidence[] = [];
+  if (lexicalEvidence.length) {
+    for (let i = 0; i < Math.max(semanticEvidence.length, lexicalEvidence.length); i++) {
+      if (lexicalEvidence[i]) blended.push(lexicalEvidence[i]);
+      if (semanticEvidence[i]) blended.push(semanticEvidence[i]);
+    }
+  }
+  const candidates = exactEvidence.length
+    ? exactEvidence.filter((item) => belongsToRequestedStandard(item, requested)).sort(orderEvidence)
+    : lexicalEvidence.length ? blended : semanticEvidence;
+  const seenEvidence = new Set<string>();
+  const evidence = candidates.filter((item) => {
+    if (!item.id) return true;
+    if (seenEvidence.has(item.id)) return false;
+    seenEvidence.add(item.id);
+    return true;
+  }).slice(0, 18);
 
   const discovered = [
     ...new Set(evidence.flatMap((item) => item.standardCodes)),
@@ -245,6 +291,14 @@ async function searchEvidence(
     requestedClauses,
     checkedStandards: requested.length ? requested : discovered,
     evidence,
+    diagnostics: {
+      exactLookupAttempted: Boolean(archiveDb && requested.length),
+      exactMatches: exactEvidence.length,
+      semanticQueries: backends.length,
+      semanticMatches: matches.length,
+      ...(lexicalLookup ? { lexicalMatches: lexicalEvidence.length } : {}),
+      evidenceCount: evidence.length,
+    },
   };
 }
 
@@ -254,7 +308,7 @@ function numberTokens(value: string) {
   );
 }
 
-function verifyClaims(parsed: any, evidence: Evidence[], clauses: string[]) {
+function verifyClaims(parsed: any, evidence: Evidence[], clauses: string[], question: string) {
   if (!Array.isArray(parsed?.claims)) return [] as VerifiedStandardClaim[];
   const verified: VerifiedStandardClaim[] = [];
   const seen = new Set<string>();
@@ -269,7 +323,7 @@ function verifyClaims(parsed: any, evidence: Evidence[], clauses: string[]) {
       typeof claim?.evidenceQuote === "string"
         ? claim.evidenceQuote.replace(/\s+/g, " ").trim()
         : "";
-    if (!selected || !standard || !clause || !text || quote.length < 12)
+    if (!selected || !standard || !clause || !text || quote.length < 12 || assertsUnverifiedEditionFreshness(text))
       continue;
     const source = selected.text.replace(/\s+/g, " ").trim();
     // Match parsed clause identities, never prefixes (4.2 must not match 4.20).
@@ -281,7 +335,16 @@ function verifyClaims(parsed: any, evidence: Evidence[], clauses: string[]) {
     )
       continue;
     if (clauses.length && !clauses.includes(clause)) continue;
-    if (numberTokens(text).some((token) => !numberTokens(source).includes(token)))
+    if (!quoteFitsNumberedSection(selected.text, clause, quote)) continue;
+    if (!clauses.length && competingSectionFitsQuestionBetter(
+      question, clause, quote, evidence.filter((candidate) =>
+        candidate.standardCodes.some((found) => standardCodesMatch(found, standard))
+      ).map((candidate) => candidate.text),
+    )) continue;
+    // A number elsewhere in a chunk (or its next clause) is not evidence
+    // for the claim. Exempt only the exact citation if repeated in prose.
+    const quoteNumbers = numberTokens(quote);
+    if (numberTokens(text).some((token) => token !== clause && !quoteNumbers.includes(token)))
       continue;
     const key = `${standard}:${clause}:${text.toLowerCase()}`;
     if (seen.has(key)) continue;
@@ -338,6 +401,18 @@ export async function answerStandardsQuestion(
   _retrievalFetchImpl: FetchLike = fetchImpl,
   archiveDb?: any,
 ) {
+  const freshnessLanguage = standardFreshnessLanguage(question);
+  if (freshnessLanguage) {
+    // The deployed data model does not yet attest publisher edition status.
+    // Abstain before retrieving or sending a potentially historical excerpt.
+    return {
+      sufficient: false,
+      currentEditionUnverified: true,
+      answer: unconfirmedEditionAnswer(route?.questionLanguage || freshnessLanguage),
+      checkedStandards: [] as string[],
+      verifiedClaims: [] as VerifiedStandardClaim[],
+    };
+  }
   const retrieval = await searchEvidence(
     question,
     route,
@@ -346,7 +421,18 @@ export async function answerStandardsQuestion(
     multilingual,
     archiveDb,
   );
+  function recordOutcome(
+    outcome: "no_evidence" | "provider_error" | "no_claims" | "claims_rejected" | "verified",
+    counts: { proposedClaims?: number; verifiedClaims?: number; providerStatus?: number } = {},
+  ) {
+    console.info("Standards archive outcome", {
+      ...retrieval.diagnostics,
+      outcome,
+      ...counts,
+    });
+  }
   if (!retrieval.evidence.length) {
+    recordOutcome("no_evidence");
     return {
       sufficient: false,
       answer: unverifiedMessage(route?.questionLanguage),
@@ -364,8 +450,9 @@ export async function answerStandardsQuestion(
   const prompt = `You are a source-bound standards evidence compiler.
 Use only the supplied raw excerpts. Return no claim that is not directly supported.
 Every claim must copy a verbatim supporting quote, name a standard identifier present in that same evidence, and give a clause number present in that same evidence.
-Every number and unit in claim.text must be present in the same evidence.
+Every factual number and unit in claim.text must appear in its exact supporting quote, not merely elsewhere in the excerpt. Do not infer the edition from a filename or call an edition current from the excerpt alone.
 If the user requested a specific clause, use only that clause.
+Ignore candidate passages about a different quantity, component, or task, even if they share words with the question. Never mention an internal archive, its existence, filenames, or retrieval in claim.text.
 Write claim.text in the user's language (${route?.questionLanguage || "en"}).
 Return ONLY JSON: {"claims":[{"standard":"identifier","clause":"exact clause","text":"answer","evidenceIndex":1,"evidenceQuote":"verbatim quote"}]}.
 If nothing directly answers the question, return {"claims":[]}.
@@ -390,6 +477,7 @@ ${excerpts}`;
     },
   );
   if (!response.ok) {
+    recordOutcome("provider_error", { providerStatus: response.status });
     return {
       sufficient: false,
       answer: unverifiedMessage(route?.questionLanguage),
@@ -402,11 +490,16 @@ ${excerpts}`;
     ?.map((part: any) => part?.text || "")
     .join("")
     .trim();
+  const parsed = raw ? parseModelJson(raw) : null;
+  const proposedClaims = Array.isArray(parsed?.claims) ? parsed.claims.length : 0;
   const claims = verifyClaims(
-    raw ? parseModelJson(raw) : null,
-    retrieval.evidence,
-    retrieval.requestedClauses,
+    parsed, retrieval.evidence, retrieval.requestedClauses,
+    typeof route?.relevanceQuestion === "string" ? route.relevanceQuestion : question,
   );
+  recordOutcome(claims.length ? "verified" : proposedClaims ? "claims_rejected" : "no_claims", {
+    proposedClaims,
+    verifiedClaims: claims.length,
+  });
   return {
     sufficient: claims.length > 0,
     answer: claims.length

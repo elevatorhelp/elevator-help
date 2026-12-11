@@ -41,6 +41,8 @@ async function scenario({
   sourceText,
   filteredDecoy = false,
   exactIndex = false,
+  vectorMiss = false,
+  invalidQuote = false,
 }: {
   question: string;
   standard: string;
@@ -48,6 +50,8 @@ async function scenario({
   sourceText: string;
   filteredDecoy?: boolean;
   exactIndex?: boolean;
+  vectorMiss?: boolean;
+  invalidQuote?: boolean;
 }) {
   const calls: string[] = [];
   const fakeFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -81,7 +85,7 @@ async function scenario({
                           clause,
                           text: `Verified synthetic requirement ${clause}.`,
                           evidenceIndex: 1,
-                          evidenceQuote: sourceText,
+                          evidenceQuote: invalidQuote ? "Synthetic quote not in the source." : sourceText,
                         },
                       ],
                     }),
@@ -104,6 +108,7 @@ async function scenario({
   );
   const vectorize = {
     query: async (_vector: number[], options: any) => {
+      if (vectorMiss) return { matches: [] };
       if (filteredDecoy && options?.filter?.contentType === "standard") {
         return {
           matches: [
@@ -138,25 +143,29 @@ async function scenario({
       };
     },
   };
+  let exactReads = 0;
   const archiveDb = exactIndex
     ? {
-        prepare: () => ({
-          bind: () => ({
-            all: async () => ({
-              results: [
-                {
-                  id: "exact-source",
-                  text: `${clause} ${sourceText}`,
-                  file_name: `${standard}.pdf`,
-                  source_path: `/references/${standard}.pdf`,
-                  page: 12,
-                  source_fingerprint: "test-fingerprint",
-                  identifier_labels: standard,
-                },
-              ],
+        prepare: () => {
+          exactReads++;
+          return {
+            bind: () => ({
+              all: async () => ({
+                results: [
+                  {
+                    id: "exact-source",
+                    text: `${clause} ${sourceText}`,
+                    file_name: `${standard}.pdf`,
+                    source_path: `/references/${standard}.pdf`,
+                    page: 12,
+                    source_fingerprint: "test-fingerprint",
+                    identifier_labels: standard,
+                  },
+                ],
+              }),
             }),
-          }),
-        }),
+          };
+        },
       }
     : undefined;
   const result = await answerStandardsQuestion(
@@ -179,7 +188,7 @@ async function scenario({
     budget.fetch,
     archiveDb,
   );
-  return { result, budget: budget.snapshot(), calls };
+  return { result, budget: budget.snapshot(), calls, exactReads };
 }
 
 const separatorAgnostic = await scenario({
@@ -215,6 +224,58 @@ assert.equal(iso.result.sufficient, true);
 assert.deepEqual(iso.result.checkedStandards, ["ISO 25745-2:2015"]);
 assert.equal(iso.budget.used, 3);
 
+const archiveTraces: any[] = [];
+const originalInfo = console.info;
+console.info = (message?: any, details?: any, ...extra: any[]) => {
+  if (message === "Standards archive outcome") archiveTraces.push(details);
+  else originalInfo(message, details, ...extra);
+};
+try {
+  const unknownCode = await scenario({
+    question: "Was ist der Maximalabstand laut Norm?",
+    standard: "QRS SPEC 900-7",
+    clause: "4.2.1",
+    sourceText: "Synthetic evidence for the clearance example.",
+    exactIndex: true,
+    vectorMiss: true,
+  });
+  assert.equal(unknownCode.exactReads, 0);
+  assert.equal(unknownCode.result.sufficient, false);
+  assert.equal(unknownCode.budget.used, 2);
+  assert.deepEqual(archiveTraces.shift(), {
+    exactLookupAttempted: false,
+    exactMatches: 0,
+    semanticQueries: 1,
+    semanticMatches: 0,
+    evidenceCount: 0,
+    outcome: "no_evidence",
+  });
+
+  const rejected = await scenario({
+    question: "What does QRS SPEC 900-7 clause 4.2.1 say?",
+    standard: "QRS SPEC 900-7",
+    clause: "4.2.1",
+    sourceText: "Synthetic evidence for the clearance example.",
+    exactIndex: true,
+    invalidQuote: true,
+  });
+  assert.equal(rejected.exactReads, 1);
+  assert.equal(rejected.result.sufficient, false);
+  assert.equal(rejected.budget.used, 2);
+  assert.deepEqual(archiveTraces.shift(), {
+    exactLookupAttempted: true,
+    exactMatches: 1,
+    semanticQueries: 0,
+    semanticMatches: 0,
+    evidenceCount: 1,
+    outcome: "claims_rejected",
+    proposedClaims: 1,
+    verifiedClaims: 0,
+  });
+} finally {
+  console.info = originalInfo;
+}
+
 console.log(
-  "PASS: Cortex discovers standards from evidence and stays within the five-call budget",
+  "PASS: Cortex discovers standards, distinguishes misses from rejected claims, and stays within the five-call budget",
 );

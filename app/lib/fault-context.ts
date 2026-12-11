@@ -124,8 +124,14 @@ export function historyEvidenceLabel(mode: string | undefined) {
   ) {
     return "verified from internal source excerpts";
   }
-  if (mode === "gemini_web" || mode === "standards_web_fallback") {
+  if (mode === "gemini_web") {
     return "answered with public-web grounding";
+  }
+  if (mode === "standards_web_fallback") {
+    return "web search ran but did not verify the exact standard requirement";
+  }
+  if (mode === "gemini_web_unverified") {
+    return "no web source could be verified for this answer";
   }
   if (mode === "gemini_direct" || mode === "gemini_direct_unverified") {
     return "answered by Gemini without verified internal or web evidence";
