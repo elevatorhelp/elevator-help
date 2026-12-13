@@ -79,6 +79,9 @@ export function exportRegularTables(db, outputPath) {
     for (const o of objects) {
       if ((o.type === 'index' || o.type === 'trigger') && !names.has(o.tbl_name)) continue;
       if (o.type === 'view') continue; // views may depend on deliberately omitted virtual tables
+      // These derived-index triggers are recreated with their virtual table.
+      // Restoring them alone would break writes into the canonical archive.
+      if (o.type === 'trigger' && /\barchive_chunk_text_fts\b/i.test(o.sql)) continue;
       put(o.sql + ';\n');
     }
     put('COMMIT;\n');

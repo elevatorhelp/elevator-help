@@ -15,6 +15,7 @@ import {
 } from "react";
 import { conversationBeforeMessage } from "./lib/conversation-edit";
 import { starterActions } from "./lib/starter-actions";
+import { googleSuggestionsFragment } from "./lib/google-search-suggestions";
 import {
   parseSafeMarkdown,
   type InlineToken,
@@ -38,7 +39,28 @@ type ChatMessage = {
   references?: ReferenceItem[];
   disclosure?: string;
   mode?: string;
+  googleSuggestions?: string;
 };
+
+function GoogleWebReply({ message }: { message: ChatMessage }) {
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const host = box.current;
+    if (!host || !message.googleSuggestions) return;
+    const fragment = googleSuggestionsFragment(message.googleSuggestions, host.ownerDocument);
+    if (!fragment) return;
+    const root = host.shadowRoot ?? host.attachShadow({ mode: "open" });
+    root.replaceChildren(fragment);
+    return () => root.replaceChildren();
+  }, [message.googleSuggestions]);
+  return (
+    <>
+      <AssistantMessage text={message.text} />
+      <div className="messageText">Web based</div>
+      <div aria-label="Google Search suggestions" ref={box} />
+    </>
+  );
+}
 
 function InlineMarkdown({ tokens }: { tokens: InlineToken[] }) {
   return tokens.map((token, index) => {
@@ -505,7 +527,8 @@ function ChatExperience({
         },
         body: JSON.stringify({
           question: finalQuestion,
-          history: baseMessages.slice(-10).map((message) => ({
+          webDisplay: "google-search-suggestions-v1",
+          history: baseMessages.slice(-10).filter((message) => message.mode !== "gemini_web").map((message) => ({
             role: message.role,
             content: message.text,
             mode: message.mode,
@@ -570,16 +593,24 @@ function ChatExperience({
           };
         });
 
+      const suggestions = data?.mode === "gemini_web" &&
+        typeof data?.googleSuggestions === "string" &&
+        googleSuggestionsFragment(data.googleSuggestions, document)
+        ? data.googleSuggestions : undefined;
       const assistantMessage: ChatMessage = {
         id: Date.now() + 1,
         role: "assistant",
-        text: answer,
+        text: data?.mode === "gemini_web" && !suggestions
+          ? (typeof data?.webUnavailable === "string" ? data.webUnavailable : "No verified web answer is available.")
+          : answer,
+        googleSuggestions: suggestions,
         references,
         disclosure:
           typeof data?.disclosure === "string"
             ? data.disclosure
             : undefined,
-        mode: typeof data?.mode === "string" ? data.mode : undefined,
+        mode: data?.mode === "gemini_web" && !suggestions ? "gemini_web_unverified" :
+          typeof data?.mode === "string" ? data.mode : undefined,
       };
 
       setMessages((current) => [
@@ -759,7 +790,8 @@ function ChatExperience({
                 ) : (
                   <>
                     {message.role === "assistant" ? (
-                      <AssistantMessage text={message.text} />
+                      message.googleSuggestions ? <GoogleWebReply message={message} />
+                        : <AssistantMessage text={message.text} />
                     ) : (
                       <div className="messageText">{message.text}</div>
                     )}

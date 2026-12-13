@@ -30,6 +30,17 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Test standards edition and evidence policy offline
+        run: |
+          node scripts/test-standard-edition-policy.mjs
+          node scripts/test-standards-quote-relevance.mjs
+          node scripts/test-web-grounding-proof.mjs
+          node scripts/test-google-suggestion-link.mjs
+          node scripts/test-archive-text-fallback.mjs
+          node scripts/test-archive-text-pilot.mjs
+          npm run test:cortex-standards
+          npm run test:cortex-evidence-policy
+
       - name: Test German compound language
         run: npm run test:language
 
