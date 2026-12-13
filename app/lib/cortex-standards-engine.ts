@@ -182,11 +182,13 @@ async function searchEvidence(
 ) {
   const requested = extractStandardCodes(question);
   const requestedClauses = extractClauseNumbers(question);
-  const exactEvidence = await searchExactArchiveEvidence(
+  // Reject mismatched standard identities before deciding to skip semantic
+  // retrieval. Nonempty but irrelevant exact rows are not a successful lookup.
+  const exactEvidence = (await searchExactArchiveEvidence(
     requested,
     requestedClauses,
     archiveDb,
-  );
+  )).filter((item) => belongsToRequestedStandard(item, requested));
   const queries = buildQueries(question, route);
   // Exact identifiers plus a clause form a deterministic archive address. The
   // model never needs to know a file/folder address; the index resolves it. If
@@ -361,16 +363,21 @@ function verifyClaims(parsed: any, evidence: Evidence[], clauses: string[], ques
 }
 
 function formatAnswer(claims: VerifiedStandardClaim[], language?: string | null) {
+  language = language?.toLowerCase().split(/[-_]/u)[0];
   const details = claims
     .map((claim) => `• ${claim.standard}, ${claim.clause} — ${claim.text}`)
     .join("\n");
   if (language === "de") return `Kurz gesagt:\n${claims[0].text}\n\nNormnachweis:\n${details}`;
   if (language === "fa") return `خلاصه:\n${claims[0].text}\n\nمدرک استاندارد:\n${details}`;
   if (language === "es") return `En resumen:\n${claims[0].text}\n\nEvidencia normativa:\n${details}`;
+  if (language === "ar") return `باختصار:\n${claims[0].text}\n\nالمرجع المعياري:\n${details}`;
   return `In short:\n${claims[0].text}\n\nStandard evidence:\n${details}`;
 }
 
 function unverifiedMessage(language?: string | null) {
+  language = language?.toLowerCase().split(/[-_]/u)[0];
+  if (language === "ar")
+    return "لم أتمكن بعد من التحقق من بند أصلي موثوق بما يكفي للإجابة عن هذا السؤال.";
   if (language === "de")
     return "Für diese Frage konnte ich noch keinen ausreichend sicheren Originalabschnitt verifizieren.";
   if (language === "fa")
