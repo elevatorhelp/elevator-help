@@ -43,6 +43,8 @@ async function scenario({
   exactIndex = false,
   vectorMiss = false,
   invalidQuote = false,
+  exactDecoy = false,
+  language = "en",
 }: {
   question: string;
   standard: string;
@@ -52,6 +54,8 @@ async function scenario({
   exactIndex?: boolean;
   vectorMiss?: boolean;
   invalidQuote?: boolean;
+  exactDecoy?: boolean;
+  language?: string;
 }) {
   const calls: string[] = [];
   const fakeFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -154,12 +158,12 @@ async function scenario({
                 results: [
                   {
                     id: "exact-source",
-                    text: `${clause} ${sourceText}`,
-                    file_name: `${standard}.pdf`,
-                    source_path: `/references/${standard}.pdf`,
+                    text: exactDecoy ? "4.2.1 Unrelated fixture content." : `${clause} ${sourceText}`,
+                    file_name: `${exactDecoy ? "QRS 999-1" : standard}.pdf`,
+                    source_path: `/references/${exactDecoy ? "QRS 999-1" : standard}.pdf`,
                     page: 12,
                     source_fingerprint: "test-fingerprint",
-                    identifier_labels: standard,
+                    identifier_labels: exactDecoy ? "QRS 999-1" : standard,
                   },
                 ],
               }),
@@ -171,7 +175,7 @@ async function scenario({
   const result = await answerStandardsQuestion(
     question,
     {
-      questionLanguage: "en",
+      questionLanguage: language,
       topics: [],
       components: [],
     },
@@ -279,3 +283,32 @@ try {
 console.log(
   "PASS: Cortex discovers standards, distinguishes misses from rejected claims, and stays within the five-call budget",
 );
+
+// Irrelevant exact hits must not suppress a valid semantic result.
+const wrongExact = await scenario({
+  question: "What does QRS SPEC 900-7 clause 4.2.1 say?",
+  standard: "QRS SPEC 900-7", clause: "4.2.1",
+  sourceText: "Synthetic evidence for the clearance example.",
+  exactIndex: true, exactDecoy: true,
+});
+assert.equal(wrongExact.result.sufficient, true);
+assert.equal(wrongExact.result.verifiedClaims[0]?.evidenceId, "synthetic-source");
+assert.equal(wrongExact.budget.used, 3);
+for (const language of ["ar", "ar-SA"]) {
+  const arabic = await scenario({
+    question: "ما محتوى QRS SPEC 900-7 4.2.1؟",
+    standard: "QRS SPEC 900-7", clause: "4.2.1",
+    sourceText: "Synthetic evidence for the clearance example.",
+    exactIndex: true, language,
+  });
+  assert.equal(arabic.result.sufficient, true);
+  assert.match(arabic.result.answer, /^باختصار:/u);
+  assert.match(arabic.result.answer, /المرجع المعياري:/u);
+  const missing = await scenario({
+    question: "ما المسافة المطلوبة؟", standard: "QRS SPEC 900-7", clause: "4.2.1",
+    sourceText: "Synthetic evidence for the clearance example.", vectorMiss: true, language,
+  });
+  assert.equal(missing.result.sufficient, false);
+  assert.match(missing.result.answer, /^لم أتمكن/u);
+}
+console.log("PASS: irrelevant exact rows cannot suppress semantic retrieval; Arabic and regional language formatting");
