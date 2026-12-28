@@ -1,55 +1,62 @@
 {
-	"$schema": "./node_modules/wrangler/config-schema.json",
-	"name": "elevator-help",
-	"main": ".open-next/worker.js",
-	"compatibility_date": "2026-08-23",
-	"compatibility_flags": [
-		"nodejs_compat"
-	],
-	"assets": {
-		"directory": ".open-next/assets",
-		"binding": "ASSETS"
-	},
-	"d1_databases": [
-		{
-			"binding": "CORTEX_DB",
-			"database_name": "elevator-help-cortex",
-			"database_id": "d94cbccb-e3d3-4603-b331-76ac577be792"
-		}
-	],
-	"observability": {
-		"enabled": true
-	},
-	"vars": {
-		"AUTH_REQUIRED": "true",
-		"DAILY_QUESTION_LIMIT_ENABLED": "true",
-		"DAILY_QUESTION_LIMIT": "10",
-		"CORTEX_LEARNING_ENABLED": "true",
-		"MULTILINGUAL_RETRIEVAL_ENABLED": "true",
-		"GEMINI_MAX_CALLS_PER_QUESTION": "5",
-		"GEMINI_MAX_CALLS_PER_INGEST_REQUEST": "3"
-	},
-	"ratelimits": [
-		{
-			"name": "GEMINI_ASK_RATE_LIMITER",
-			"namespace_id": "24001",
-			"simple": {
-				"limit": 30,
-				"period": 60
-			}
-		}
-	],
-	"ai": {
-		"binding": "AI"
-	},
-	"vectorize": [
-		{
-			"binding": "VECTORIZE",
-			"index_name": "elevator-help-index"
-		},
-		{
-			"binding": "VECTORIZE_V2",
-			"index_name": "elevator-help-multilingual-v2"
-		}
-	]
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "elevator-help",
+  "main": ".open-next/worker.js",
+  "compatibility_date": "2026-08-23",
+  "compatibility_flags": [
+    "nodejs_compat"
+  ],
+  "assets": {
+    "directory": ".open-next/assets",
+    "binding": "ASSETS"
+  },
+  "d1_databases": [
+    {
+      "binding": "CORTEX_DB",
+      "database_name": "elevator-help-cortex",
+      "database_id": "d94cbccb-e3d3-4603-b331-76ac577be792"
+    },
+    {
+      "binding": "OFFICIAL_CITATION_DB",
+      "database_name": "eh129-publication-d65189a45a66",
+      "database_id": "ae502f3e-b354-419b-a867-b524d765d0f7"
+    }
+  ],
+  "observability": {
+    "enabled": true
+  },
+  "vars": {
+    "AUTH_REQUIRED": "true",
+    "DAILY_QUESTION_LIMIT_ENABLED": "true",
+    "DAILY_QUESTION_LIMIT": "10",
+    "CORTEX_LEARNING_ENABLED": "true",
+    "MULTILINGUAL_RETRIEVAL_ENABLED": "true",
+    "GEMINI_MAX_CALLS_PER_QUESTION": "5",
+    "GEMINI_MAX_CALLS_PER_INGEST_REQUEST": "3",
+    "OFFICIAL_CITATION_ENABLED": "true",
+    "OFFICIAL_CITATION_SCOPE": "pub-d65189a45a665d8661a9384386da1e0d"
+  },
+  "ratelimits": [
+    {
+      "name": "GEMINI_ASK_RATE_LIMITER",
+      "namespace_id": "24001",
+      "simple": {
+        "limit": 30,
+        "period": 60
+      }
+    }
+  ],
+  "ai": {
+    "binding": "AI"
+  },
+  "vectorize": [
+    {
+      "binding": "VECTORIZE",
+      "index_name": "elevator-help-index"
+    },
+    {
+      "binding": "VECTORIZE_V2",
+      "index_name": "elevator-help-multilingual-v2"
+    }
+  ]
 }

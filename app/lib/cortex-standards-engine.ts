@@ -10,6 +10,12 @@ import {
 } from "./standard-identifiers.ts";
 import { searchArchiveEvidenceIndex } from "./archive-evidence-index.ts";
 import { standardReferenceIdentifiers } from "./reference-identifiers.ts";
+import { assertsUnverifiedEditionFreshness, standardFreshnessLanguage } from "./standard-edition-policy.ts";
+import { competingSectionFitsQuestionBetter, quoteFitsNumberedSection } from "./standards-quote-relevance.ts";
+
+import { resolveOfficialCitation, type ReviewedCitationSource } from "./ingestion-official-citation.ts";
+
+type PublicCitation = { reference: string; page: number; edition?: string };
 
 type Evidence = {
   id: string;
@@ -19,6 +25,8 @@ type Evidence = {
   sourceName: string;
   page: number | null;
   sourceFingerprint: string | null;
+  publicCitation?: PublicCitation;
+  officialClause?: string;
 };
 
 export type VerifiedStandardClaim = {
@@ -27,6 +35,7 @@ export type VerifiedStandardClaim = {
   text: string;
   evidenceId: string;
   evidenceQuote: string;
+  publicCitation?: PublicCitation;
 };
 
 function parseModelJson(text: string) {
@@ -172,9 +181,39 @@ async function searchEvidence(
   vectorize: any,
   multilingual?: MultilingualRetrieval,
   archiveDb?: any,
+  citationSource?: ReviewedCitationSource,
 ) {
   const requested = extractStandardCodes(question);
   const requestedClauses = extractClauseNumbers(question);
+  const originalQuestion = route?.relevanceQuestion ?? question;
+  const exactClauses = extractClauseNumbers(originalQuestion);
+  const dedicated = citationSource && !standardFreshnessLanguage(originalQuestion)
+    ? await resolveOfficialCitation(citationSource.db, originalQuestion, exactClauses, citationSource.scope)
+    : undefined;
+  if (dedicated?.evidence) {
+    const row = dedicated.evidence;
+    const evidence: Evidence[] = row ? [{
+      id: row.logical_id,
+      text: row.text,
+      score: 2,
+      standardCodes: [row.reference],
+      sourceName: row.reference,
+      page: row.page,
+      sourceFingerprint: row.source_fingerprint,
+      publicCitation: { reference: row.reference, edition: row.edition, page: row.page },
+      officialClause: row.clause,
+    }] : [];
+    return {
+      requested: row ? [row.reference] : [],
+      requestedClauses: exactClauses,
+      checkedStandards: row ? [row.reference] : [],
+      evidence,
+      diagnostics: { exactLookupAttempted: true, exactMatches: evidence.length,
+        semanticQueries: 0, semanticMatches: 0, evidenceCount: evidence.length },
+    };
+  }
+  // Reject mismatched standard identities before deciding to skip semantic
+  // retrieval. Nonempty but irrelevant exact rows are not a successful lookup.
   const exactEvidence = await searchExactArchiveEvidence(
     requested,
     requestedClauses,
@@ -307,6 +346,85 @@ function formatAnswer(claims: VerifiedStandardClaim[], language?: string | null)
   return `In short:\n${claims[0].text}\n\nStandard evidence:\n${details}`;
 }
 
+function reviewedNumbers(value: string) {
+  return (value.match(/\d+(?:[.,]\d+)*/g) || []).map((item) =>
+    item.replace(",", "."),
+  );
+}
+
+function verifyReviewedClaims(parsed: any, evidence: Evidence[], clauses: string[], question: string) {
+  if (!Array.isArray(parsed?.claims)) return [] as VerifiedStandardClaim[];
+  const verified: VerifiedStandardClaim[] = [];
+  const seen = new Set<string>();
+  for (const claim of parsed.claims) {
+    const evidenceIndex = Number(claim?.evidenceIndex);
+    const selected = evidence[evidenceIndex - 1];
+    const standard =
+      typeof claim?.standard === "string" ? claim.standard.trim() : "";
+    const clause = typeof claim?.clause === "string" ? claim.clause.trim() : "";
+    const text = typeof claim?.text === "string" ? claim.text.trim() : "";
+    const quote =
+      typeof claim?.evidenceQuote === "string"
+        ? claim.evidenceQuote.replace(/\s+/g, " ").trim()
+        : "";
+    if (!selected || !standard || !clause || !text || quote.length < 12 || assertsUnverifiedEditionFreshness(text))
+      continue;
+    const source = selected.text.replace(/\s+/g, " ").trim();
+    // Match parsed clause identities, never prefixes (4.2 must not match 4.20).
+    if (!source.includes(quote) || !extractClauseNumbers(source).includes(clause)) continue;
+    if (
+      !selected.standardCodes.some((found) =>
+        standardCodesMatch(found, standard),
+      )
+    )
+      continue;
+    if (selected.officialClause && (clause !== selected.officialClause || standard !== selected.publicCitation?.reference)) continue;
+    if (clauses.length && !clauses.includes(clause)) continue;
+    if (!quoteFitsNumberedSection(selected.text, clause, quote)) continue;
+    if (!clauses.length && competingSectionFitsQuestionBetter(
+      question, clause, quote, evidence.filter((candidate) =>
+        candidate.standardCodes.some((found) => standardCodesMatch(found, standard))
+      ).map((candidate) => candidate.text),
+    )) continue;
+    // A number elsewhere in a chunk (or its next clause) is not evidence
+    // for the claim. Exempt only the exact citation if repeated in prose.
+    const quoteNumbers = reviewedNumbers(quote);
+    if (reviewedNumbers(text).some((token) => token !== clause && !quoteNumbers.includes(token)))
+      continue;
+    const key = `${standard}:${clause}:${text.toLowerCase()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    verified.push({
+      standard,
+      clause,
+      text,
+      evidenceId: selected.id,
+      evidenceQuote: quote,
+      ...(selected.publicCitation ? { publicCitation: selected.publicCitation } : {}),
+    });
+  }
+  return verified.slice(0, 8);
+}
+
+function formatReviewedAnswer(claims: VerifiedStandardClaim[], language?: string | null) {
+  language = language?.toLowerCase().split(/[-_]/u)[0];
+  const hasPublicCitation = claims.some((claim) => claim.publicCitation);
+  const pageLabel = { de: "PDF-Seite", fa: "صفحهٔ PDF", es: "página del PDF", ar: "صفحة PDF" }[language as "de" | "fa" | "es" | "ar"] ?? "PDF page";
+  const details = claims
+    .map(({ standard, clause, text, publicCitation }) => {
+      const reference = publicCitation
+        ? `${[publicCitation.reference, publicCitation.edition, clause].filter(Boolean).join(", ")} (${pageLabel} ${publicCitation.page})`
+        : `${standard}, ${clause}`;
+      return `• ${reference} — ${text}`;
+    })
+    .join("\n");
+  if (language === "de") return `Kurz gesagt:\n${claims[0].text}\n\n${hasPublicCitation ? 'Quellennachweis' : 'Normnachweis'}:\n${details}`;
+  if (language === "fa") return `خلاصه:\n${claims[0].text}\n\n${hasPublicCitation ? 'منبع' : 'مدرک استاندارد'}:\n${details}`;
+  if (language === "es") return `En resumen:\n${claims[0].text}\n\n${hasPublicCitation ? 'Fuente' : 'Evidencia normativa'}:\n${details}`;
+  if (language === "ar") return `باختصار:\n${claims[0].text}\n\n${hasPublicCitation ? 'المصدر' : 'المرجع المعياري'}:\n${details}`;
+  return `In short:\n${claims[0].text}\n\n${hasPublicCitation ? 'Source' : 'Standard evidence'}:\n${details}`;
+}
+
 function unverifiedMessage(language?: string | null) {
   if (language === "de")
     return "Für diese Frage konnte ich noch keinen ausreichend sicheren Originalabschnitt verifizieren.";
@@ -337,6 +455,7 @@ export async function answerStandardsQuestion(
   fetchImpl: FetchLike = fetch,
   _retrievalFetchImpl: FetchLike = fetchImpl,
   archiveDb?: any,
+  citationSource?: ReviewedCitationSource,
 ) {
   const retrieval = await searchEvidence(
     question,
@@ -345,6 +464,7 @@ export async function answerStandardsQuestion(
     vectorize,
     multilingual,
     archiveDb,
+    citationSource,
   );
   if (!retrieval.evidence.length) {
     return {
@@ -402,15 +522,17 @@ ${excerpts}`;
     ?.map((part: any) => part?.text || "")
     .join("")
     .trim();
-  const claims = verifyClaims(
+  const reviewed = retrieval.evidence.length === 1 && Boolean(retrieval.evidence[0].officialClause);
+  const claims = reviewed ? verifyReviewedClaims(
     raw ? parseModelJson(raw) : null,
     retrieval.evidence,
     retrieval.requestedClauses,
-  );
+    route?.relevanceQuestion ?? question,
+  ) : verifyClaims(raw ? parseModelJson(raw) : null, retrieval.evidence, retrieval.requestedClauses);
   return {
     sufficient: claims.length > 0,
     answer: claims.length
-      ? formatAnswer(claims, route?.questionLanguage)
+      ? (reviewed ? formatReviewedAnswer : formatAnswer)(claims, route?.questionLanguage)
       : unverifiedMessage(route?.questionLanguage),
     checkedStandards: retrieval.checkedStandards,
     verifiedClaims: claims,
