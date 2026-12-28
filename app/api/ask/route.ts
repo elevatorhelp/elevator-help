@@ -1,3 +1,4 @@
+import { reviewedCitationSource } from "../../lib/ingestion-official-citation";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { NextRequest, NextResponse } from "next/server";
 import { routeQuestion } from "../../lib/router";
@@ -590,7 +591,7 @@ export async function POST(request: NextRequest) {
           const env = publishedArchiveEnv(getCloudflareContext().env as any);
           const result = await answerStandardsQuestion(
             effective,
-            route,
+            { ...route, relevanceQuestion: question },
             key,
             (env as any).AI,
             (env as any).VECTORIZE,
@@ -598,6 +599,7 @@ export async function POST(request: NextRequest) {
             geminiFetch,
             retrievalFetch,
             (env as any).CORTEX_DB,
+            reviewedCitationSource(getCloudflareContext().env as any),
           );
           if (result.sufficient)
             return answerJson({
@@ -665,7 +667,7 @@ export async function POST(request: NextRequest) {
           const env = publishedArchiveEnv(getCloudflareContext().env as any);
           const result = await answerStandardsQuestion(
             effective,
-            route,
+            { ...route, relevanceQuestion: question },
             key,
             (env as any).AI,
             (env as any).VECTORIZE,
@@ -673,6 +675,7 @@ export async function POST(request: NextRequest) {
             geminiFetch,
             retrievalFetch,
             (env as any).CORTEX_DB,
+            reviewedCitationSource(getCloudflareContext().env as any),
           );
           if (route?.intent === "standard") {
             if (result.sufficient)
