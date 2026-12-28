@@ -580,7 +580,18 @@ async function deleteIds(ids, token) {
   }
 }
 
-async function processEvidenceIndex(
+export function verifyEvidenceReceipt(result, batch) {
+  if (result?.archiveIndexVersion !== ARCHIVE_INDEX_VERSION)
+    throw Error("ARCHIVE_EVIDENCE_VERSION_MISMATCH");
+  const expected = batch.map(chunk => chunk.id);
+  if (result.ok !== true || !expected.length || result.indexed !== expected.length ||
+      !Array.isArray(result.ids) || result.ids.length !== expected.length ||
+      new Set(expected).size !== expected.length ||
+      expected.some((id, i) => typeof id !== "string" || !id || result.ids[i] !== id))
+    throw Error("ARCHIVE_EVIDENCE_RECEIPT_MISMATCH");
+}
+
+export async function processEvidenceIndex(
   file, accessToken, ingestToken,
   { startChunk = 0, initialIds = [], onProgress = null, onIdentity = null, onQuality = null,
     stageRecord = null } = {}
@@ -664,8 +675,7 @@ async function processEvidenceIndex(
         INGEST_ENDPOINT,{action:"index_evidence",chunks:batch},
         ingestToken,"Archive evidence endpoint",
       );
-      if(result?.archiveIndexVersion!==ARCHIVE_INDEX_VERSION)
-        throw Error("ARCHIVE_EVIDENCE_VERSION_MISMATCH");
+      verifyEvidenceReceipt(result, batch);
     }
     ids.push(...batch.map((chunk) => chunk.id));
     if (typeof onProgress === "function") {
