@@ -945,6 +945,7 @@ export function summarizeArchiveInventory(files,records) {
   const reappeared=files.some(file=>Boolean(records[file.id]?.missingScanCount));
   return {total:files.length,complete:files.length-pending,pending,missing,
     evidence:plan.pendingCounts.evidence,raw:plan.pendingCounts.raw,map:plan.pendingCounts.map,
+    ready:{evidence:plan.readyCounts.evidence,raw:plan.readyCounts.raw,map:plan.readyCounts.map},
     workRequired:pending>0||missing>0||reappeared};
 }
 

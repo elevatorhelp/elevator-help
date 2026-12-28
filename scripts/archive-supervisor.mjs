@@ -11,6 +11,7 @@ try {
     "## Archive supervisor — "+status+"\n\n"+
     "Complete: "+s.complete+"/"+s.total+" ("+pct+"%) · Pending documents: "+s.pending+" · Missing source records: "+s.missing+"\n\n"+
     "Phase backlog (overlapping counts): Evidence "+s.evidence+", RAW "+s.raw+", Map "+s.map+"\n\n"+
+    "Eligible now (distinct documents): Evidence "+s.ready.evidence+", RAW "+s.ready.raw+", Map "+s.ready.map+"\n\n"+
     "Gemini calls by supervisor: 0\n");
   appendFileSync(process.env.GITHUB_OUTPUT,"work_required="+s.workRequired+"\n");
 } catch {
