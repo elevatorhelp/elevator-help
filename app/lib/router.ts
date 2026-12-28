@@ -8,6 +8,7 @@ import {
 } from "./fault-context.ts";
 import { activeDomainPack } from "./domain-pack.ts";
 import { focusedClarification } from "./clarification.ts";
+import { historyGuidance, projectConversation, type ContextItem as RouterContextItem } from "./conversation-context.ts";
 import { extractStandardCodes } from "./standard-identifiers.ts";
 export type RouterResult = {
   intent:
@@ -36,25 +37,15 @@ export type RouterResult = {
   interpretation?: string | null;
 };
 
-type RouterContextItem = { role?: string; content?: string; text?: string };
-function compactRouterContext(items: RouterContextItem[] = []) {
+function compactRouterContext(items: RouterContextItem[]) {
   return items
-    .slice(-6)
     .map((item) => {
       const role =
         item.role === "assistant" || item.role === "model"
           ? "Assistant"
           : "User";
-      const raw =
-        typeof item.content === "string"
-          ? item.content
-          : typeof item.text === "string"
-            ? item.text
-            : "";
-      const text = raw.replace(/\s+/g, " ").trim().slice(0, 500);
-      return text ? `${role}: ${text}` : "";
+      return `${role}: ${item.content}`;
     })
-    .filter(Boolean)
     .join("\n");
 }
 
@@ -62,8 +53,9 @@ function buildRouterPrompt(
   question: string,
   context: RouterContextItem[] = [],
 ) {
-  const recent = compactRouterContext(context);
-  return `
+  const { history, historyOmitted } = projectConversation(context);
+  const recent = compactRouterContext(history);
+  return `${historyGuidance(historyOmitted)}
 You are the semantic understanding and routing brain of ${activeDomainPack.assistantName}, a product for ${activeDomainPack.expertise}.
 ${activeDomainPack.defaultContext}
 FIRST understand what an elevator technician, engineer, architect or homeowner means. THEN decide what evidence is needed. Do not answer the technical question itself.

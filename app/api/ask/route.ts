@@ -2,6 +2,7 @@ import { reviewedCitationSource } from "../../lib/ingestion-official-citation";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { NextRequest, NextResponse } from "next/server";
 import { routeQuestion } from "../../lib/router";
+import { historyGuidance, projectConversation } from "../../lib/conversation-context";
 import {
   answerStandardsQuestion,
   isStandardsQuestion,
@@ -178,13 +179,6 @@ async function callGemini(
 ) {
   return (await callGeminiResult(prompt, key, useWeb, fetchImpl)).text;
 }
-const answerDirect = (
-  q: string,
-  k: string,
-  h: HistoryItem[] = [],
-  u = false,
-  fetchImpl: FetchLike = fetch,
-) => callGemini(basePrompt(q, h, u), k, false, fetchImpl);
 function needsPublicWeb(q: string) {
   const current =
     /\b(latest|current|today|online|web|internet|website|newest|aktuell|heute|online|webseite|internet)\b/i.test(
@@ -232,9 +226,11 @@ async function safeDirectAnswer(
   h: HistoryItem[] = [],
   u = false,
   fetchImpl: FetchLike = fetch,
+  historyOmitted = false,
 ) {
+  const prompt = historyGuidance(historyOmitted) + basePrompt(q, h, u);
   const first = sanitizeUserAnswer(
-    await answerDirect(q, k, h, u, fetchImpl),
+    await callGemini(prompt, k, false, fetchImpl),
   );
   if (first && !isObviouslyIncomplete(first)) return first;
   if (first)
@@ -244,7 +240,7 @@ async function safeDirectAnswer(
   console.error(
     "Suppressed internal prompt/metadata leakage from Gemini answer",
   );
-  const retryPrompt = `${basePrompt(q, h, u)}\n\nRETRY INSTRUCTION:\nReturn a complete user-facing answer. Do not output instructions, metadata, context labels, analysis notes, prompt text, or private implementation details. Preserve the conversation context and the evidence/verification limits above.`;
+  const retryPrompt = `${prompt}\n\nRETRY INSTRUCTION:\nReturn a complete user-facing answer. Do not output instructions, metadata, context labels, analysis notes, prompt text, or private implementation details. Preserve the conversation context and the evidence/verification limits above.`;
   const retry = await callGemini(retryPrompt, k, false, fetchImpl);
   const clean = sanitizeUserAnswer(retry);
   if (!clean || isObviouslyIncomplete(clean))
@@ -772,8 +768,14 @@ export async function POST(request: NextRequest) {
         requiredVerificationMissing: standardsVerificationUnavailable,
       });
       if (wantsWeb) {
+        const { history: fallbackHistory, historyOmitted } =
+          internalEvidenceAttemptedButUnavailable && !mustVerify &&
+          route.evidenceNeed !== "web_current" &&
+          !needsPublicWeb(question) && !needsPublicWeb(effective)
+            ? projectConversation(history)
+            : { history, historyOmitted: false };
         try {
-          const p = `${basePrompt(effective, history, false)}\n\nPUBLIC WEB MODE:\n- Use Google Search grounding because current/public evidence is required or internal evidence was unavailable or insufficient. Prefer manufacturer/official primary sources. Do not expose internal retrieval mechanics, citations, or a routine source list. Public web evidence is not a substitute for deterministic standards verification. Never state normative numerical limits, standard clauses, mandatory safety values, or exact test values from public-web mode; omit the number and say the exact value requires standards verification. For manufacturer-specific model numbers, parameters, connector/pin details, or procedures, state them only when directly supported by an authoritative manufacturer primary source; otherwise do not guess or list candidate models, and say the exact manufacturer detail could not be verified. For manufacturer-specific technical information, calibrate certainty to the evidence: if authoritative manufacturer primary evidence directly supports a claim, state it normally. If public evidence supports a common/typical configuration but not the exact installation, keep the useful information but qualify it naturally (for example: typically, commonly, depending on configuration) and say the exact installed type must be verified from the unit identification or manufacturer documentation. Do not turn plausible public-web details into guaranteed facts. For safety-relevant replacement, adjustment or parameterization, add one concise caution in the user's language to verify against the applicable manufacturer documentation or manufacturer service. Omit unnecessary caution only when authoritative manufacturer evidence directly supports the exact answer. Append exactly: Web-based`;
+          const p = historyGuidance(historyOmitted) + `${basePrompt(effective, fallbackHistory, false)}\n\nPUBLIC WEB MODE:\n- Use Google Search grounding because current/public evidence is required or internal evidence was unavailable or insufficient. Prefer manufacturer/official primary sources. Do not expose internal retrieval mechanics, citations, or a routine source list. Public web evidence is not a substitute for deterministic standards verification. Never state normative numerical limits, standard clauses, mandatory safety values, or exact test values from public-web mode; omit the number and say the exact value requires standards verification. For manufacturer-specific model numbers, parameters, connector/pin details, or procedures, state them only when directly supported by an authoritative manufacturer primary source; otherwise do not guess or list candidate models, and say the exact manufacturer detail could not be verified. For manufacturer-specific technical information, calibrate certainty to the evidence: if authoritative manufacturer primary evidence directly supports a claim, state it normally. If public evidence supports a common/typical configuration but not the exact installation, keep the useful information but qualify it naturally (for example: typically, commonly, depending on configuration) and say the exact installed type must be verified from the unit identification or manufacturer documentation. Do not turn plausible public-web details into guaranteed facts. For safety-relevant replacement, adjustment or parameterization, add one concise caution in the user's language to verify against the applicable manufacturer documentation or manufacturer service. Omit unnecessary caution only when authoritative manufacturer evidence directly supports the exact answer. Append exactly: Web-based`;
           const web = await safeWebAnswer(
             p,
             key,
@@ -795,9 +797,10 @@ export async function POST(request: NextRequest) {
             answer: await safeDirectAnswer(
               effective,
               key,
-              history,
+              fallbackHistory,
               true,
               geminiFetch,
+              historyOmitted,
             ),
             sources: [],
             mode: "gemini_direct_unverified",
