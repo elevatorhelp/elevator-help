@@ -7,6 +7,7 @@ import {
   manufacturerClarificationQuestion,
 } from "./fault-context.ts";
 import { activeDomainPack } from "./domain-pack.ts";
+import { focusedClarification } from "./clarification.ts";
 import { extractStandardCodes } from "./standard-identifiers.ts";
 export type RouterResult = {
   intent:
@@ -74,6 +75,7 @@ SEMANTIC RESCUE RULES:
 4. Put the clean technical interpretation in normalizedQuestion, in the user's language. Preserve identifiers, model names, fault codes and manufacturer names exactly.
 5. If you had to materially reconstruct a malformed question, put a short natural-language interpretation in interpretation. Otherwise interpretation may be null.
 6. Clarification is a LAST RESORT. Ask only when two or more materially different interpretations would lead to different or safety-relevant answers, or essential project/manufacturer/model/configuration data is genuinely required. Do not ask merely because spelling is poor.
+When needsClarification is true, set clarificationQuestion to exactly one key for the missing detail: subject, edition, dimension, location, date, model, manufacturer or controller. The app supplies the localized question. Do not write free text in this field.
 7. Never invent a manufacturer, controller, component, fault code, fault name, standard clause or numeric value.
 8. A fault number alone is not enough to identify a manufacturer/controller.
 9. Detect the question's language using its BCP 47 language code (for example de, en, fa, es, hr, ru, ar, tr). Final answers must use that language, regardless of the source-document language.
@@ -373,8 +375,9 @@ export async function routeQuestion(
         question,
       );
       if (normalized.needsClarification)
-        normalized.clarificationQuestion =
-          manufacturerClarificationQuestion(question);
+        normalized.clarificationQuestion = isBareFaultCodeQuestion(question)
+          ? manufacturerClarificationQuestion(question)
+          : focusedClarification(normalized.questionLanguage, normalized.clarificationQuestion);
       return normalized;
     } catch (error) {
       lastError = error;
