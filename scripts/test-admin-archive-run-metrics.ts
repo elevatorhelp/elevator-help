@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
-import {parseArchiveRunMetrics,readArchiveRunMetrics} from "../app/lib/admin-archive-run-metrics.ts";
+import {parseArchiveRunMetrics} from "../app/lib/admin-archive-run-metrics.ts";
+// Register the canonical snapshot tests with node:test in this same process.
+import "../test/admin-archive-run-metrics.test.mjs";
+
 const log = [
   "Found 241 supported documents in configured Drive scope",
   "Ingestion phase preference: map; selected: raw",
@@ -27,17 +30,4 @@ assert.equal(largerBatch?.failed,0);
 assert.equal(largerBatch?.estimatedRemainingDays,null);
 assert.equal(parseArchiveRunMetrics(log.replace("Attempted 2", "Attempted 242")),null);
 assert.equal(parseArchiveRunMetrics(log.replace("0 failed", "3 failed")),null);
-let requests=0;
-const fetchImpl = (async (url:string)=>{
-  requests++;
-  if (url.endsWith("/jobs?per_page=10")) return Response.json({jobs:[{id:128504126838,name:"ingest",conclusion:"success"}]});
-  if (url.endsWith("/jobs/128504126838/logs")) return new Response(log,{status:200});
-  throw Error("Unknown URL");
-}) as typeof fetch;
-const fetched=await readArchiveRunMetrics(42406136917,{fetchImpl});
-assert.equal(fetched?.supportedFiles,241);
-assert.equal(requests,2);
-assert.equal(await readArchiveRunMetrics(-1,{fetchImpl}),null);
-assert.equal(requests,2);
-assert.equal(await readArchiveRunMetrics(42406136917,{fetchImpl:(async()=>new Response("Forbidden",{status:403})) as typeof fetch}),null);
-console.log("GitHub archive run aggregate parser and read-only mock tests PASS.");
+console.log("Legacy archive aggregate parser checks PASS.");

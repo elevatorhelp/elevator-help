@@ -3,7 +3,7 @@ import { authorizeAdminRequest } from "../../../lib/admin-authorization";
 import { readEdgeTraffic } from "../../../lib/admin-cloudflare-analytics";
 import { readPublishedEvidenceInventory } from "../../../lib/admin-archive-inventory";
 import { readActiveQuestionUsers } from "../../../lib/admin-active-question-users";
-import { readArchiveRunMetrics } from "../../../lib/admin-archive-run-metrics";
+import { readArchiveSnapshot } from "../../../lib/admin-archive-run-metrics";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 
 export const dynamic = "force-dynamic";
@@ -77,13 +77,10 @@ export async function GET(request: Request) {
             .map(safeRun).filter((r): r is NonNullable<typeof r> => r !== null)
         : [];
     const archive = archiveRuns[0] || runs.find(r => r.name.startsWith("Live Archive sync")) || null;
-    // Show the last run status, but select the latest SUCCESSFUL run for snapshot metrics.
-    // A failed/new run must not erase the last verified published snapshot.
-    const lastSuccessfulArchive = archiveRuns.find(r => r.conclusion === "success") ||
-      runs.find(r => r.name.startsWith("Live Archive sync") && r.conclusion === "success") || null;
-    const archiveRunMetrics = lastSuccessfulArchive
-      ? await readArchiveRunMetrics(lastSuccessfulArchive.id, { token: process.env.GITHUB_ACTIONS_READ_TOKEN })
-      : null;
+    // Only the dedicated workflow response can establish snapshot provenance.
+    const { metrics: archiveRunMetrics, ...archiveSnapshot } = await readArchiveSnapshot(
+      archiveRunsRaw, { token: process.env.GITHUB_ACTIONS_READ_TOKEN }
+    );
     const deploy = runs.find(r => r.name === "Deploy production") || null;
     const build = runs.find(r => r.name === "Build Check") || null;
     return NextResponse.json({
@@ -95,7 +92,7 @@ export async function GET(request: Request) {
       recentRuns: runs.slice(0, 12),
       edgeTraffic,
       archiveInventory,
-      archiveRunMetrics,
+      archiveRunMetrics, archiveSnapshot,
       activeQuestionUsers,
       agents: { worker: "not_connected", supervisor: "not_connected", manager: "not_connected" },
       metrics: { users: null, requests: null, latencyP95: null, geminiCost: null, archiveProgress: null },
