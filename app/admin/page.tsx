@@ -3,12 +3,15 @@
 import { useAuth, SignInButton } from "@clerk/nextjs";
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import type { ArchiveSnapshot } from "../lib/admin-archive-run-metrics";
+
 type Run = { id: number; name: string; status: string; conclusion: string | null; createdAt: string | null; sha: string | null; url: string | null };
 type Status = {
   checkedAt: string;
   edgeTraffic: { windowStart: string; windowEnd: string; visits: number | null; countries: Array<{ country: string; visits: number }>; warning: string | null } | null;
   archiveInventory: { indexedEvidenceFiles: number; evidenceChunks: number; note: string } | null;
-  archiveRunMetrics: { supportedFiles: number; pending: { evidence: number; raw: number; map: number }; processed: { evidence: number; raw: number; map: number }; selectedPhase: string; attempted: number | null; failed: number | null; pendingOperations: number; newFiles: null; estimatedRemainingDays: null; warning: string } | null;
+  archiveRunMetrics: ArchiveSnapshot["metrics"];
+  archiveSnapshot: Omit<ArchiveSnapshot, "metrics">;
   activeQuestionUsers: { dau: number; mau30d: number; questionsToday: number; observationDay: string; definition: string } | null;
   deploy: Run | null; build: Run | null; archive: Run | null;
   pr63: { draft: boolean; state: string; sha: string | null; url: string };
@@ -63,6 +66,24 @@ function AdminConsole() {
     if (isLoaded && isSignedIn) void load();
     return () => { requestVersion.current++; };
   }, [isLoaded, isSignedIn, load]);
+  const expires = data?.archiveSnapshot?.expiresAt;
+  const [expiredAt, setExpiredAt] = useState<number>();
+  useEffect(() => {
+    if (!expires) return;
+    const expire = () => { if (Date.now() >= expires) setExpiredAt(expires); };
+    const timer = window.setTimeout(() => setExpiredAt(expires), Math.max(0, expires - Date.now()));
+    document.addEventListener("visibilitychange", expire);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", expire);
+    };
+  }, [expires]);
+  const origin = data?.archiveSnapshot?.origin;
+  const expired = expires !== undefined && (expiredAt === expires || Date.now() >= expires);
+  const state = expired ? "stale" : data?.archiveSnapshot?.state ?? "unavailable";
+  const inventory = state === "verified" ? data?.archiveRunMetrics : null;
+  const scan = inventory?.checkpoint;
+
   if (!isLoaded) return <main className="adminShell"><p>Loading sign-in…</p></main>;
   if (!isSignedIn) return <main className="adminShell"><h1>Admin dashboard</h1><p>Administrator sign-in is required.</p><SignInButton mode="modal"><button className="adminButton">Sign in</button></SignInButton></main>;
   return <main className="adminShell">
@@ -73,13 +94,21 @@ function AdminConsole() {
       <section aria-label="Archive and traffic"><h2>Archive and audience</h2>
         <div className="adminGrid">
           <Stat label="Files with indexed evidence" value={fmt(data.archiveInventory?.indexedEvidenceFiles)} note="D1 exact-evidence files only; total Drive files not yet connected"/>
-          <Stat label="New files since prior snapshot" value={fmt(data.archiveRunMetrics?.newFiles)} note="Needs verified historical Drive scan; phase backlog is not new-file count"/>
+          <Stat label="New files since prior snapshot" value={fmt(inventory?.newFiles)} note="Needs verified historical Drive scan; phase backlog is not new-file count"/>
           <Stat label="Evidence chunks in D1" value={fmt(data.archiveInventory?.evidenceChunks)} note="Exact-evidence inventory; not equivalent to RAW/Map completion"/>
-          <Stat label="Supported Drive files" value={fmt(data.archiveRunMetrics?.supportedFiles)} note="From latest completed Drive scan in GitHub Actions"/>
-          <Stat label="Evidence indexed in Drive scope" value={fraction(data.archiveRunMetrics?.processed.evidence, data.archiveRunMetrics?.supportedFiles)} note={data.archiveRunMetrics ? `${fmt(data.archiveRunMetrics.pending.evidence)} still pending · start-of-run snapshot` : "Snapshot not available"}/>
-          <Stat label="RAW vectors completed" value={fraction(data.archiveRunMetrics?.processed.raw, data.archiveRunMetrics?.supportedFiles)} note={data.archiveRunMetrics ? `${fmt(data.archiveRunMetrics.pending.raw)} still pending · start-of-run snapshot` : "Snapshot not available"}/>
-          <Stat label="Document maps completed" value={fraction(data.archiveRunMetrics?.processed.map, data.archiveRunMetrics?.supportedFiles)} note={data.archiveRunMetrics ? `${fmt(data.archiveRunMetrics.pending.map)} still pending · start-of-run snapshot` : "Snapshot not available"}/>
-          <Stat label="Pending phase operations" value={fmt(data.archiveRunMetrics?.pendingOperations)} note="Evidence + RAW + Map; not unique files; may be changed by run processing"/>
+          <Stat label="Archive snapshot" value={state === "verified" && scan ? new Date(scan.checkedMs).toISOString()
+            : state === "stale" ? "Stale · not available" : "Not available"}
+            note={origin ? `Run #${origin.number} · attempt ${origin.attempt} · job ${origin.job ?? "unknown"} · ${origin.sha.slice(0,12)} · created ${origin.created}` : "No verified run metadata"}/>
+          <Stat label="Complete before processing" value={scan ? `${fmt(scan.complete)} / ${fmt(inventory?.supportedFiles)} (${scan.percent}%)` : "Not available"} note="Inventory at scan time, before this run processed files"/>
+          <Stat label="Pending documents" value={fmt(scan?.pending)} note="Distinct documents with unfinished stages"/>
+          <Stat label="Missing source records" value={fmt(scan?.missing)} note="Tracked separately from current inventory"/>
+          <Stat label="Eligible at scan" value={scan ? `${fmt(scan.ready.evidence)} / ${fmt(scan.ready.raw)} / ${fmt(scan.ready.map)}` : "Not available"}
+            note={scan ? `Evidence / RAW / Map · ${scan.work ? "Work required, including possible reconciliation" : "Standby"}` : "Distinct queues unavailable"}/>
+          <Stat label="Supported Drive files" value={fmt(inventory?.supportedFiles)} note="Selected pre-run inventory"/>
+          <Stat label="Evidence indexed in Drive scope" value={fraction(inventory?.processed.evidence, inventory?.supportedFiles)} note={inventory ? `${fmt(inventory.pending.evidence)} still pending · start-of-run snapshot` : "Snapshot not available"}/>
+          <Stat label="RAW inventory coverage" value={fraction(inventory?.processed.raw, inventory?.supportedFiles)} note={inventory ? `${fmt(inventory.pending.raw)} still pending · start-of-run snapshot` : "Snapshot not available"}/>
+          <Stat label="Document map coverage" value={fraction(inventory?.processed.map, inventory?.supportedFiles)} note={inventory ? `${fmt(inventory.pending.map)} still pending · start-of-run snapshot` : "Snapshot not available"}/>
+          <Stat label="Pending phase operations" value={fmt(inventory?.pendingOperations)} note="Evidence + RAW + Map; not unique files; may be changed by run processing"/>
           <Stat label="Remaining time / ETA" value="Not available" note="Needs observed completed phase operations over multiple runs, not file attempts"/>
           <Stat label="All-time site visits" value="Not available" note="Not reconstructable before measurement; never extrapolate"/>
           <Stat label="Visits · last 7 days" value={fmt(data.edgeTraffic?.visits)} note="Cloudflare edge visits, only if analytics connected; not unique people"/>
