@@ -1,3 +1,4 @@
+import { questionLocale, validLocale } from "./question-locale.ts";
 export type EvidenceNeed = "direct" | "internal" | "standard" | "web_current";
 import type { FetchLike } from "./gemini-cost-control.ts";
 import {
@@ -254,8 +255,7 @@ function normalizeRoute(route: any, question: string): RouterResult {
       searchStrategy: "filtered",
     });
   } else applyKnownSymptomMappings(route, question);
-  const ql =
-    route.questionLanguage ?? (/^[\x00-\x7F]*$/.test(question) ? "en" : null);
+  const ql = validLocale(route.questionLanguage) ?? questionLocale(question);
   const allowed = new Set(["direct", "internal", "standard", "web_current"]);
   const evidenceNeed: EvidenceNeed = allowed.has(route.evidenceNeed)
     ? route.evidenceNeed
@@ -264,7 +264,7 @@ function normalizeRoute(route: any, question: string): RouterResult {
     intent: route.intent ?? "unknown",
     evidenceNeed,
     questionLanguage: ql,
-    preferredSourceLanguage: route.preferredSourceLanguage ?? ql,
+    preferredSourceLanguage: validLocale(route.preferredSourceLanguage) ?? ql,
     manufacturer: route.manufacturer ?? null,
     productFamily: route.productFamily ?? null,
     controller: route.controller ?? null,
@@ -313,17 +313,7 @@ export function deterministicStandardsRoute(
       question,
     );
   if (!(explicit || (domain && bindingDim))) return null;
-  const ql = /[؀-ۿ]/.test(question)
-    ? "fa"
-    : /[¿¡]|\b(?:ascensor|cabina|hueco|foso|cable|cuerda|diámetro|distancia|separación|mínim[oa]|máxim[oa]|norma|limitador)\b/i.test(
-          question,
-        )
-      ? "es"
-    : /\b(wer|was|warum|wie|wieviel|wie\s+viel|min|max|abstand|durchmesser|aufzug|fahrkorb|kabin|schacht|schwelle|seil|norm|normen)\b/i.test(
-          question,
-        )
-      ? "de"
-      : "en";
+  const ql = questionLocale(question);
   return {
     intent: "standard",
     evidenceNeed: "standard",
@@ -377,17 +367,7 @@ export async function routeQuestion(
   }
   const fallback = deterministicStandardsRoute(question);
   if (fallback) return fallback;
-  const ql = /[؀-ۿ]/.test(question)
-    ? "fa"
-    : /[¿¡]|\b(?:ascensor|cabina|hueco|foso|cable|cuerda|diámetro|distancia|separación|mínim[oa]|máxim[oa]|norma|limitador)\b/i.test(
-          question,
-        )
-      ? "es"
-    : /\b(wer|was|warum|wie|wann|welch|für|ist|sind|öl|schiene|geländer|kabin|schacht|tür|bremse|seil)\b/i.test(
-          question,
-        )
-      ? "de"
-      : "en";
+  const ql = questionLocale(question);
   return {
     intent: "general_technical",
     evidenceNeed: "direct",

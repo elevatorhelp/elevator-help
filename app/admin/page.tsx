@@ -7,6 +7,7 @@ import type { ArchiveSnapshot } from "../lib/admin-archive-run-metrics";
 
 type Run = { id: number; name: string; status: string; conclusion: string | null; createdAt: string | null; sha: string | null; url: string | null };
 type Status = {
+  actions?: { access: string; recent: string; archive: string };
   checkedAt: string;
   edgeTraffic: { windowStart: string; windowEnd: string; visits: number | null; countries: Array<{ country: string; visits: number }>; warning: string | null } | null;
   archiveInventory: { indexedEvidenceFiles: number; evidenceChunks: number; note: string } | null;
@@ -90,7 +91,7 @@ function AdminConsole() {
     <header className="adminHeader"><div><p className="adminEyebrow">ELEVATOR.HELP / PRIVATE</p><h1>Admin Monitoring</h1><p>One overview for the site, archive and engineering operations.</p></div><button className="adminButton" onClick={()=>void load()} disabled={busy}>{busy ? "Loading…" : "Refresh"}</button></header>
     {error && <div className="adminError" role="alert">{error}</div>}
     {data && <>
-      <div className="adminMeta">Last checked: {new Date(data.checkedAt).toLocaleString("de-DE")} · Live GitHub data; usage analytics not yet connected</div>
+      <div className="adminMeta">Last checked: {new Date(data.checkedAt).toLocaleString("de-DE")} · GitHub Actions access: {data.actions?.access ?? "unknown"} · Recent list: {data.actions?.recent ?? "unknown"} · Archive list: {data.actions?.archive ?? "unknown"}</div>
       <section aria-label="Archive and traffic"><h2>Archive and audience</h2>
         <div className="adminGrid">
           <Stat label="Files with indexed evidence" value={fmt(data.archiveInventory?.indexedEvidenceFiles)} note="D1 exact-evidence files only; total Drive files not yet connected"/>

@@ -12,8 +12,36 @@ type Run = { id: number; name: string; status: string; conclusion: string | null
 const githubHeaders = { "Accept": "application/vnd.github+json", "User-Agent": "elevator-help-admin-console" };
 const repo = "elevatorhelp/elevator-help";
 
+const lists = {
+  recent: "https://api.github.com/repos/" + repo + "/actions/runs?per_page=40",
+  archive: "https://api.github.com/repos/" + repo + "/actions/workflows/drive-ingestion.yml/runs?per_page=10",
+} as const;
+
+async function readList(kind: keyof typeof lists, token?: string) {
+  const failed = (state: "rate-limited" | "permission-denied" | "timeout" | "invalid" | "unavailable") =>
+    ({ state, value: null });
+  const headers: Record<string,string> = { ...githubHeaders };
+  if (token) headers.Authorization = "Bearer " + token;
+  const signal = AbortSignal.timeout(8000);
+  try {
+    const res = await fetch(lists[kind], { headers, signal, cache: "no-store", redirect: "manual" });
+    if (res.status === 429 || (res.status === 403 && res.headers.get("x-ratelimit-remaining") === "0"))
+      return failed("rate-limited");
+    if (res.status === 401 || res.status === 403) return failed("permission-denied");
+    if (!res.ok || res.redirected) return failed("unavailable");
+    const value: unknown = await res.json();
+    if (!value || typeof value !== "object" || !("workflow_runs" in value) ||
+        !Array.isArray(value.workflow_runs) || !value.workflow_runs.every(r => safeRun(r) !== null))
+      return failed("invalid");
+    return { state: value.workflow_runs.length ? "available" : "empty", value };
+  } catch (error) {
+    if (signal.aborted || (error instanceof Error && error.name === "TimeoutError")) return failed("timeout");
+    return failed(error instanceof SyntaxError ? "invalid" : "unavailable");
+  }
+}
+
 async function readJson(url: string): Promise<unknown> {
-  const res = await fetch(url, { headers: githubHeaders, signal: AbortSignal.timeout(8000), cache: "no-store" });
+  const res = await fetch(url, { headers: githubHeaders, redirect: "error", signal: AbortSignal.timeout(8000), cache: "no-store" });
   if (!res.ok) throw new Error("upstream_status_" + res.status);
   return res.json();
 }
@@ -54,9 +82,10 @@ export async function GET(request: Request) {
       archiveInventory = null;
       activeQuestionUsers = null;
     }
-    const [runsRaw, prRaw, edgeTraffic, archiveRunsRaw] = await Promise.all([
+    const token = process.env.GITHUB_ACTIONS_READ_TOKEN?.trim();
+    const [recent, prRaw, edgeTraffic, dedicated] = await Promise.all([
       // GitHub outage or rate limit must not blank independent D1/Cloudflare metrics.
-      readJson("https://api.github.com/repos/" + repo + "/actions/runs?per_page=40").catch(() => null),
+      readList("recent", token),
       // PR63 is optional dashboard context: an upstream 404/403/timeout must not hide all other metrics.
       readJson("https://api.github.com/repos/" + repo + "/pulls/63").catch(() => null),
       readEdgeTraffic({
@@ -64,8 +93,10 @@ export async function GET(request: Request) {
         token: process.env.CLOUDFLARE_ANALYTICS_TOKEN,
       }),
       // Dedicated workflow endpoint: numerous unrelated CI runs must not hide archive sync.
-      readJson("https://api.github.com/repos/" + repo + "/actions/workflows/drive-ingestion.yml/runs?per_page=10").catch(() => null),
+      readList("archive", token),
     ]);
+    const runsRaw = recent.value;
+    const archiveRunsRaw = dedicated.value;
     const list = runsRaw && typeof runsRaw === "object" && Array.isArray((runsRaw as {workflow_runs?:unknown[]}).workflow_runs)
       ? (runsRaw as {workflow_runs:unknown[]}).workflow_runs : [];
     const runs = list.map(safeRun).filter((r): r is NonNullable<typeof r> => r !== null);
@@ -79,12 +110,13 @@ export async function GET(request: Request) {
     const archive = archiveRuns[0] || runs.find(r => r.name.startsWith("Live Archive sync")) || null;
     // Only the dedicated workflow response can establish snapshot provenance.
     const { metrics: archiveRunMetrics, ...archiveSnapshot } = await readArchiveSnapshot(
-      archiveRunsRaw, { token: process.env.GITHUB_ACTIONS_READ_TOKEN }
+      archiveRunsRaw, { token }
     );
     const deploy = runs.find(r => r.name === "Deploy production") || null;
     const build = runs.find(r => r.name === "Build Check") || null;
     return NextResponse.json({
       checkedAt: new Date().toISOString(),
+      actions: { access: token ? "configured" : "not configured (public only)", recent: recent.state, archive: dedicated.state },
       deploy, build, archive,
       pr63: { draft: pr.draft === true, state: typeof pr.state === "string" ? pr.state : "unknown",
         sha: typeof head.sha === "string" ? head.sha.slice(0,12) : null,

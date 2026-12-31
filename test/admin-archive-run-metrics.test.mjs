@@ -121,3 +121,99 @@ test("canonical provenance excludes manual folders and shards, never ambiguous s
     assert.equal(calls,0);
   }
 });
+
+import ts from "typescript";
+import { readFileSync } from "node:fs";
+
+const source = readFileSync(new URL("../app/api/admin/status/route.ts", import.meta.url), "utf8");
+const { outputText } = ts.transpileModule(source, {compilerOptions:{
+  target:ts.ScriptTarget.ES2022, module:ts.ModuleKind.CommonJS
+}});
+const root = "https://api.github.com/repos/elevatorhelp/elevator-help";
+const recent = root+"/actions/runs?per_page=40";
+const dedicated = root+"/actions/workflows/drive-ingestion.yml/runs?per_page=10";
+const pr = root+"/pulls/63";
+
+async function admin({token="fixture-only",failure,which=dedicated,age=5000,authorized=true}={}) {
+  const calls=[];
+  const fetchMock=async (url,init)=>{
+    calls.push({url,init});
+    if(url===pr)return new Response(null,{status:403});
+    if(url===recent||url===dedicated){
+      if(url===which && failure)return failure();
+      if(!new Headers(init.headers).has("Authorization"))return new Response(null,{status:403});
+      return Response.json({workflow_runs:[{...run,name:"Live Archive sync (schedule)"}]});
+    }
+    if(url===root+"/actions/runs/42/attempts/1/jobs?per_page=100")return Response.json({total_count:1,jobs:[job]});
+    if(url===root+"/actions/jobs/90/logs")return new Response(line());
+    throw Error("unexpected request");
+  };
+  const modules={
+    "next/server":{NextResponse:Response},
+    "@opennextjs/cloudflare":{getCloudflareContext:()=>({env:{CORTEX_DB:{}}})},
+    "../../../lib/admin-authorization":{authorizeAdminRequest:async()=>({ok:authorized,status:401})},
+    "../../../lib/admin-cloudflare-analytics":{readEdgeTraffic:async()=>null},
+    "../../../lib/admin-archive-inventory":{readPublishedEvidenceInventory:async()=>({indexedEvidenceFiles:7})},
+    "../../../lib/admin-active-question-users":{readActiveQuestionUsers:async()=>3},
+    "../../../lib/admin-archive-run-metrics":{readArchiveSnapshot:(input,opts)=>
+      readArchiveSnapshot(input,{...opts,fetchImpl:fetchMock,now:stamp+age})}
+  };
+  const target={};
+  new Function("exports","require","fetch","process",outputText)(
+    target,id=>{assert.ok(Object.hasOwn(modules,id));return modules[id]},fetchMock,
+    {env:{GITHUB_ACTIONS_READ_TOKEN:token}});
+  const response=await target.GET(new Request("https://fixture.invalid/api/admin/status"));
+  assert.equal(response.status,authorized?200:401);
+  assert.match(response.headers.get("cache-control"),/private, no-store/);
+  const data=await response.json();
+  assert.doesNotMatch(JSON.stringify(data),/fixture-only|private-detail/);
+  if(authorized){
+    assert.equal(data.archiveInventory.indexedEvidenceFiles,7);
+    assert.equal(data.activeQuestionUsers,3);
+  }
+  return {data,calls};
+}
+
+test("admin GET confines credentials, preserves strict snapshot and independent metrics",async()=>{
+  const {data,calls}=await admin();
+  assert.equal(data.recentRuns.length,1);
+  assert.equal(data.archiveSnapshot.state,"verified");
+  assert.equal(data.pr63.state,"unknown");
+  assert.deepEqual(data.actions,{access:"configured",recent:"available",archive:"available"});
+  assert.deepEqual(calls.map(c=>c.url),[recent,pr,dedicated,root+"/actions/runs/42/attempts/1/jobs?per_page=100",root+"/actions/jobs/90/logs"]);
+  for(const {url,init} of calls){
+    assert.equal(new Headers(init.headers).get("authorization"),url===pr?null:"Bearer fixture-only");
+    assert.equal(init.cache,"no-store");
+    if([recent,dedicated].includes(url))assert.equal(init.redirect,"manual");
+  }
+  assert.equal((await admin({authorized:false})).calls.length,0);
+  assert.equal((await admin({age:43200000})).data.archiveSnapshot.state,"stale");
+  const missing=await admin({token:""});
+  assert.equal(missing.data.actions.access,"not configured (public only)");
+  assert.ok(missing.calls.every(c=>!new Headers(c.init.headers).has("Authorization")));
+  assert.equal(missing.data.archiveSnapshot.state,"unavailable");
+  const partial=await admin({which:recent,failure:()=>new Response(null,{status:429})});
+  assert.equal(partial.data.actions.recent,"rate-limited");
+  assert.equal(partial.data.archiveSnapshot.state,"verified");
+});
+
+test("dedicated list errors stay bounded without retry or borrowing recent runs",async()=>{
+  for(const [state,failure] of [
+    ["permission-denied",()=>new Response("private-detail",{status:403})],
+    ["rate-limited",()=>new Response(null,{status:403,headers:{"X-RateLimit-Remaining":"0"}})],
+    ["rate-limited",()=>new Response(null,{status:429})],
+    ["timeout",()=>{throw new DOMException("private-detail","TimeoutError")}],
+    ["invalid",()=>new Response("{")],
+    ["invalid",()=>Response.json({workflow_runs:[null]})],
+    ["empty",()=>Response.json({workflow_runs:[]})],
+    ["unavailable",()=>Response.redirect("https://elsewhere.invalid/")],
+    ["unavailable",()=>{throw Error("private-detail")}]
+  ]){
+    const {calls,data}=await admin({failure});
+    assert.deepEqual(calls.map(c=>c.url),[recent,pr,dedicated]);
+    assert.equal(data.actions.archive,state);
+    assert.equal(data.actions.recent,"available");
+    assert.equal(data.archiveSnapshot.state,"unavailable");
+    assert.equal(data.archiveRunMetrics,null);
+  }
+});
