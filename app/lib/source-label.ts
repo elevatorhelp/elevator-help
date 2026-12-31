@@ -7,11 +7,11 @@ const WEB_SOURCE_LABELS: Record<string, string> = {
 };
 
 const WEB_UNAVAILABLE: Record<string, string> = {
-  de: "Ich konnte diese Antwort nicht mit Webquellen belegen.",
-  en: "I couldn't verify this answer using web sources.",
-  es: "No pude verificar esta respuesta con fuentes web.",
-  fa: "نتوانستم این پاسخ را با منابع وب تأیید کنم.",
-  ar: "لم أتمكن من تأكيد هذه الإجابة من مصادر الويب.",
+  de: "Die Websuche ist vorübergehend nicht verfügbar.",
+  en: "Web search is temporarily unavailable.",
+  es: "La búsqueda web no está disponible temporalmente.",
+  fa: "جست‌وجوی وب موقتاً در دسترس نیست.",
+  ar: "البحث على الويب غير متاح مؤقتًا.",
 };
 
 export function webUnavailable(language?: string | null) {

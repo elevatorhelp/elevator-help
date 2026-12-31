@@ -10,9 +10,12 @@ import {
   FormEvent,
   ReactNode,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
+import { mountSuggestions, nativeChips, pairedText, protocol } from "./lib/native-search";
+import { historyItem, webMode } from "./lib/conversation-context";
 import { conversationBeforeMessage } from "./lib/conversation-edit";
 import { starterActions } from "./lib/starter-actions";
 import {
@@ -38,6 +41,8 @@ type ChatMessage = {
   references?: ReferenceItem[];
   disclosure?: string;
   mode?: string;
+  widget?: string;
+  label?: string;
 };
 
 function InlineMarkdown({ tokens }: { tokens: InlineToken[] }) {
@@ -55,6 +60,28 @@ function InlineMarkdown({ tokens }: { tokens: InlineToken[] }) {
     }
     return <span key={key}>{token.value}</span>;
   });
+}
+
+function SearchPair({message}: {message: ChatMessage}) {
+  const host = useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = useState(false);
+  useLayoutEffect(() => {
+    const node = host.current;
+    if (!node) return;
+    try {
+      setVisible(mountSuggestions(node, message.widget));
+    } catch {
+      setVisible(false);
+    }
+    return () => { node.shadowRoot?.replaceChildren(); };
+  }, [message.widget]);
+  return <div dir="auto">
+    {visible ? <>
+      <div>{message.label}</div>
+      <div className="messageText">{message.text}</div>
+    </> : <div>Web search is temporarily unavailable.</div>}
+    <div ref={host} hidden={!visible} dir="ltr" />
+  </div>;
 }
 
 function AssistantMessage({ text }: { text: string }) {
@@ -443,6 +470,8 @@ function ChatExperience({
   getAuthToken?: () => Promise<string | null>;
 }) {
   const [question, setQuestion] = useState("");
+  const pending = useRef<AbortController | null>(null);
+  useLayoutEffect(() => () => pending.current?.abort(), []);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -489,31 +518,35 @@ function ChatExperience({
       text: finalQuestion,
     };
 
-    setMessages([...baseMessages, userMessage]);
+    setMessages([...baseMessages.map(m => webMode(m.mode)
+      ? {id:m.id, role:m.role, mode:m.mode, text:""} : m), userMessage]);
 
     setQuestion("");
     setLoading(true);
     setError(null);
 
+    const request = new AbortController();
+    pending.current = request;
     try {
       const authToken = getAuthToken ? await getAuthToken() : null;
+      if (request.signal.aborted) return;
       const response = await fetch("/api/ask", {
+        signal: request.signal,
         method: "POST",
         headers: {
           "Content-Type": "application/json",
+          ...(authToken && typeof HTMLElement !== "undefined" && typeof HTMLElement.prototype.attachShadow === "function"
+            ? { "X-Search-Display": protocol } : {}),
           ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
         },
         body: JSON.stringify({
           question: finalQuestion,
-          history: baseMessages.slice(-10).map((message) => ({
-            role: message.role,
-            content: message.text,
-            mode: message.mode,
-          })),
+          history: baseMessages.slice(-10).map(historyItem),
         }),
       });
 
       const data: any = await response.json();
+      if (request.signal.aborted) return;
 
       if (
         Number.isInteger(data?.dailyQuestions?.limit) &&
@@ -525,6 +558,17 @@ function ChatExperience({
         });
       }
 
+      if (webMode(data?.mode)) {
+        if (!response.ok || !authToken || data.protocol !== protocol ||
+            !nativeChips(data.widget) || !pairedText(data.answer) || typeof data.label !== "string")
+          throw new Error("Web search is temporarily unavailable.");
+        const pair: ChatMessage = {
+          id:Date.now()+1, role:"assistant", mode:data.mode, text:data.answer,
+          widget:data.widget, label:data.label,
+        };
+        setMessages(current => [...current, pair]);
+        return;
+      }
       if (!response.ok) {
         throw new Error(
           data?.error ||
@@ -587,6 +631,7 @@ function ChatExperience({
         assistantMessage,
       ]);
     } catch (requestError) {
+      if (request.signal.aborted) return;
       const message =
         requestError instanceof Error
           ? requestError.message
@@ -594,7 +639,8 @@ function ChatExperience({
 
       setError(message);
     } finally {
-      setLoading(false);
+      if (pending.current === request) pending.current = null;
+      if (!request.signal.aborted) setLoading(false);
     }
   }
 
@@ -722,7 +768,7 @@ function ChatExperience({
       ) : (
         <section className="chatView">
           <div className="conversation">
-            {messages.map((message) => (
+            {messages.map((message) => webMode(message.mode) && !message.widget ? null : (
               <Bubble
                 key={message.id}
                 role={message.role}
@@ -759,7 +805,7 @@ function ChatExperience({
                 ) : (
                   <>
                     {message.role === "assistant" ? (
-                      <AssistantMessage text={message.text} />
+                      webMode(message.mode) ? <SearchPair message={message} /> : <AssistantMessage text={message.text} />
                     ) : (
                       <div className="messageText">{message.text}</div>
                     )}
@@ -776,7 +822,7 @@ function ChatExperience({
                   </>
                 )}
 
-                {message.role === "assistant" && (
+                {message.role === "assistant" && !webMode(message.mode) && (
                   <>
                     <SourceList
                       references={message.references}
@@ -1690,10 +1736,12 @@ function ChatExperience({
 }
 
 function AuthenticatedHomePage() {
-  const { getToken, isLoaded, isSignedIn } = useAuth();
+  const { getToken, isLoaded, isSignedIn, userId, sessionId } = useAuth();
+  const ready = Boolean(isLoaded && isSignedIn && userId && sessionId);
   return (
     <ChatExperience
-      canAsk={Boolean(isLoaded && isSignedIn)}
+      key={ready ? JSON.stringify([userId, sessionId]) : "signed-out"}
+      canAsk={ready}
       authLoading={!isLoaded}
       getAuthToken={getToken}
     />

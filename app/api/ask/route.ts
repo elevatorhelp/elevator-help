@@ -1,9 +1,10 @@
+import { nativeChips, pairedText, protocol } from "../../lib/native-search";
 import { questionLocale } from "../../lib/question-locale";
 import { reviewedCitationSource } from "../../lib/ingestion-official-citation";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { NextRequest, NextResponse } from "next/server";
 import { routeQuestion } from "../../lib/router";
-import { historyGuidance, projectConversation } from "../../lib/conversation-context";
+import { historyGuidance, historyItem, webMode, projectConversation } from "../../lib/conversation-context";
 import {
   answerStandardsQuestion,
   isStandardsQuestion,
@@ -15,7 +16,7 @@ import {
 import { requiresStandardSafetyCheck } from "../../lib/query-policy";
 import { multilingualRetrievalFromEnv } from "../../lib/retrieval-backend";
 import { publishedArchiveEnv } from "../../lib/ingestion-published-reader";
-import { addWebSourceLabel, webUnavailable } from "../../lib/source-label";
+import { webSourceLabel, webUnavailable } from "../../lib/source-label";
 import { authorizeChatRequest } from "../../lib/request-auth";
 import { qa105PaidAnswer } from "../../lib/qa105-paid-answer";
 import {
@@ -33,10 +34,6 @@ import {
   reserveDailyQuestion,
   type DailyQuotaReservation,
 } from "../../lib/daily-question-quota";
-import {
-  recordWebResearchCandidate,
-  type WebResearchTrace,
-} from "../../lib/cortex-learning";
 import {
   asksResponseProvenance,
   canonicalManufacturer,
@@ -71,7 +68,7 @@ class GeminiDirectError extends Error {
 }
 function normalizeHistory(v: unknown): HistoryItem[] {
   return Array.isArray(v)
-    ? v.slice(-10).filter((x: any) => x && typeof x === "object")
+    ? v.slice(-10).filter((x: any) => x && typeof x === "object").map(historyItem)
     : [];
 }
 function historyText(h: HistoryItem[]) {
@@ -87,6 +84,7 @@ function historyText(h: HistoryItem[]) {
             : "";
       const evidence =
         i.role === "assistant" ? historyEvidenceLabel(i.mode) : null;
+      if (webMode(i.mode) && evidence) return `Assistant [response provenance: ${evidence}]`;
       return t.trim()
         ? `${r}${evidence ? ` [response provenance: ${evidence}]` : ""}: ${t.trim()}`
         : "";
@@ -97,14 +95,15 @@ function historyText(h: HistoryItem[]) {
 function basePrompt(q: string, h: HistoryItem[], unverified = false) {
   return `${domainIdentityPrompt()}\nPRIMARY BEHAVIOR:\n- Understand natural, misspelled, incomplete, shorthand and mixed-language input.\n- Reply naturally in the language the user is using now. Preserve technical identifiers, manufacturer names and fault codes.\n- Maintain conversational context when relevant. Ordinary conversation works directly without retrieval.\n- Never expose internal filenames, storage locations, archive/Drive links or implementation details.\nTECHNICAL SAFETY / EVIDENCE:\n- Never invent any protected claim (${protectedClaimsPrompt()}).\n- If an exact source-specific or normative fact cannot be verified from evidence supplied by the application, say that the exact point cannot currently be verified.\n- Do not pretend retrieval succeeded when it did not.\n- When asked where a previous answer came from, use only the explicit response-provenance marker in RECENT CONVERSATION. If no marker is present, say that its provenance cannot be determined; never claim that manuals or internal documents were checked merely from your general knowledge.\n${unverified ? "- A specialist retrieval tool failed or returned no verified evidence for this turn. Do not present the requested specialist fact as verified or claim that manuals, catalogs, an internal library, or the web were checked." : ""}\nRECENT CONVERSATION:\n${historyText(h) || "(none)"}\nCURRENT USER MESSAGE:\n${q}\nReturn only the answer to the user.`;
 }
+const pairedRequest = Symbol();
 type GeminiCallResult = {
+  widget?: string;
   text: string;
-  webResearch: WebResearchTrace;
 };
 
 // Support offsets are UTF-8 bytes within the indexed candidate part, not
 // UTF-16 indices in the joined display string. Linkage is not proof of truth.
-function linkedWebResearch(candidate: any): WebResearchTrace {
+function validateWebSupport(candidate: any): void {
   const parts = candidate?.content?.parts;
   const meta = candidate?.groundingMetadata;
   const chunks = meta?.groundingChunks;
@@ -144,17 +143,14 @@ function linkedWebResearch(candidate: any): WebResearchTrace {
     covered.fill(1, startIndex, endIndex);
   }
   // Reject partial answers, including a supported fragment followed by an
-  // unsupported claim. Ignore only whitespace and the final prompt label.
-  for (const [i, { bytes, covered }] of spans.entries()) {
-    const visible = i === spans.length - 1
-      ? encoder.encode(parts[i].text.replace(/(?:^|\s+)Web-based\s*$/iu, "")).length
-      : bytes.length;
-    for (let j = 0; j < visible; j++) {
+  // unsupported claim. Ignore only whitespace.
+  for (const { bytes, covered } of spans) {
+    for (let j = 0; j < bytes.length; j++) {
       if (!covered[j] && ![9, 10, 13, 32].includes(bytes[j])) return invalid();
     }
   }
 
-  const sources = [...linked].map(index => {
+  for (const index of linked) {
     const uri = chunks[index]?.web?.uri;
     if (typeof uri !== "string" || !/^https:\/\/[^/]/i.test(uri) ||
         /[\s\\\p{Cc}]/u.test(uri)) return invalid();
@@ -163,13 +159,7 @@ function linkedWebResearch(candidate: any): WebResearchTrace {
     if (url.protocol !== "https:" || url.username || url.password || url.port ||
         !/^(?:[a-z0-9-]+\.)+[a-z]{2,}$/i.test(host) ||
         /\.(?:localhost|local|internal|lan|home|invalid)$/i.test(host)) return invalid();
-    return { uri, title: null };
-  });
-  // There is no per-query mapping. Don't associate unrelated queries/chunks.
-  const queries = meta.webSearchQueries;
-  return Array.isArray(queries) && queries.length === 1 && typeof queries[0] === "string" &&
-    queries[0].trim() && linked.size === 1 && chunks.length === 1
-    ? { queries, sources } : { queries: [], sources: [] };
+  }
 }
 
 async function callGeminiResult(
@@ -177,7 +167,9 @@ async function callGeminiResult(
   key: string,
   useWeb = false,
   fetchImpl: FetchLike = fetch,
+  capability?: typeof pairedRequest,
 ) {
+  if (useWeb && capability !== pairedRequest) throw new Error("WEB_DISPLAY_UNAVAILABLE");
   const body: any = {
     contents: [{ role: "user", parts: [{ text: prompt }] }],
     generationConfig: { temperature: 0.25, maxOutputTokens: 3000 },
@@ -192,6 +184,7 @@ async function callGeminiResult(
     },
   );
   if (!r.ok) {
+    if (useWeb) throw new GeminiDirectError(r.status);
     let s = "",
       m = "";
     try {
@@ -203,12 +196,28 @@ async function callGeminiResult(
           : "";
     } catch {}
     console.error(
-      useWeb ? "Gemini web request failed" : "Gemini direct request failed",
+      "Gemini direct request failed",
       { httpStatus: r.status, providerStatus: s, providerMessage: m },
     );
     throw new GeminiDirectError(r.status, s, m);
   }
   const d: any = await r.json();
+  if (useWeb) {
+    const candidate = d?.candidates?.[0];
+    const parts = candidate?.content?.parts;
+    const widget = candidate?.groundingMetadata?.searchEntryPoint?.renderedContent;
+    const text = parts?.[0]?.text;
+    const chips = nativeChips(widget);
+    const queries = candidate?.groundingMetadata?.webSearchQueries;
+    if (!Array.isArray(d?.candidates) || d.candidates.length !== 1 || candidate?.finishReason !== "STOP" ||
+        !Array.isArray(parts) || parts.length !== 1 || !pairedText(text) ||
+        sanitizeUserAnswer(text.trim()) !== text.trim() || isObviouslyIncomplete(text.trim()) ||
+        !chips || !Array.isArray(queries) || queries.length !== chips.length ||
+        chips.some(({label}, i) => queries[i] !== label))
+      throw new Error("WEB_PAIR_UNAVAILABLE");
+    validateWebSupport(candidate);
+    return {text, widget};
+  }
   const a = d?.candidates?.[0]?.content?.parts
     ?.map((p: any) => p?.text || "")
     .join("")
@@ -226,7 +235,6 @@ async function callGeminiResult(
   });
   return {
     text: a,
-    webResearch: useWeb ? linkedWebResearch(d.candidates[0]) : { queries: [], sources: [] },
   };
 }
 
@@ -305,23 +313,6 @@ async function safeDirectAnswer(
   if (!clean || isObviouslyIncomplete(clean))
     throw new Error("GEMINI_OUTPUT_UNSAFE");
   return clean;
-}
-async function safeWebAnswer(
-  prompt: string,
-  key: string,
-  language?: string | null,
-  fetchImpl: FetchLike = fetch,
-) {
-  const result = await callGeminiResult(prompt, key, true, fetchImpl);
-  const clean = sanitizeUserAnswer(
-    result.text,
-  );
-  if (!clean || isObviouslyIncomplete(clean))
-    throw new Error("GEMINI_WEB_OUTPUT_UNSAFE");
-  return {
-    answer: addWebSourceLabel(clean, language),
-    webResearch: result.webResearch,
-  };
 }
 type GroundedAnswer = {
   answer: string;
@@ -405,6 +396,7 @@ async function proxyProductionAnswer(question: string, history: HistoryItem[]) {
   const payload = await response.json().catch(() => null);
   if (!payload || typeof payload !== "object")
     throw new Error("PRODUCTION_ASK_INVALID_RESPONSE");
+  if (webMode(payload.mode)) return NextResponse.json({ answer: webUnavailable(questionLocale(question)), sources: [], mode: "gemini_direct_unverified" });
   return NextResponse.json(payload, { status: response.status });
 }
 
@@ -471,15 +463,7 @@ export async function POST(request: NextRequest) {
             },
           }
         : {}),
-    });
-  };
-  const rememberWebResearch = async (trace: WebResearchTrace) => {
-    if (!runtimeEnv) return;
-    try {
-      await recordWebResearchCandidate(runtimeEnv, trace);
-    } catch (error) {
-      console.error("Web learning candidate could not be recorded", error);
-    }
+    }, { headers: { "Cache-Control": "private, no-store" } });
   };
   try {
     const authorization = await authorizeChatRequest(request);
@@ -591,29 +575,35 @@ export async function POST(request: NextRequest) {
         { status: 500 },
       );
     }
-    let webAttempted = false;
-    const webResponse = async (
-      prompt: string, language: string | null | undefined,
-      mode: "standards_web_fallback" | "gemini_web",
-      standardsChecked?: string[],
-      direct?: () => Promise<string>,
-    ) => {
-      const unavailable = () => answerJson({
-        answer: webUnavailable(language), mode: "gemini_direct_unverified", sources: [],
-      });
-      if (webAttempted) return unavailable();
-      webAttempted = true;
+    // No learning, provider request or generated substitute for unavailable web evidence.
+    const unavailableWeb = (language?: string | null) => answerJson({
+      answer: webUnavailable(language), mode: "gemini_direct_unverified", sources: [],
+    });
+    const acceptsPair = Boolean(authorization.userId) &&
+      request.headers.get("origin") === request.nextUrl.origin &&
+      request.headers.get("x-search-display") === protocol;
+    let attempted = false;
+    const search = async (q: string, context: HistoryItem[], language: string | null,
+      standard: boolean, guidance = "", direct?: () => Promise<string>) => {
+      if (!acceptsPair || attempted) return unavailableWeb(language);
+      attempted = true;
+      const prompt = guidance + basePrompt(q, context, false) + "\n" +
+        (standard
+          ? "STANDARD WEB FALLBACK: Check the claim against credible primary sources. Never present an uncertain normative value as verified."
+          : "PUBLIC WEB MODE: Prefer authoritative primary sources. Never state normative numerical limits, standard clauses, mandatory safety values or exact test values. Omit unverified manufacturer specifics and qualify typical configurations. For safety-relevant work remind the user to verify with the manufacturer.") +
+        " Use Google Search. Return a single complete plain-text paragraph in the user's language without markup, URLs or source labels.";
       try {
-        const web = await safeWebAnswer(prompt, key!, language, geminiFetch);
-        if (web.webResearch.queries.length) await rememberWebResearch(web.webResearch);
-        return answerJson({ answer: web.answer, sources: [], mode, standardsChecked });
+        const result = await callGeminiResult(prompt, key!, true, geminiFetch, pairedRequest);
+        if (!result.widget) return unavailableWeb(language);
+        return answerJson({
+          mode: standard ? "standards_web_fallback" : "gemini_web",
+          answer: result.text, widget: result.widget, label: webSourceLabel(language),
+          protocol, sources: [],
+        });
       } catch (error) {
-        // Only a transport failure on the ordinary, non-normative internal
-        // miss can use the existing direct path. Never repurpose rejected text.
-        if (direct && error instanceof GeminiDirectError) {
-          return answerJson({ answer: await direct(), sources: [], mode: "gemini_direct_unverified" });
-        }
-        return unavailable();
+        if (direct && error instanceof GeminiDirectError)
+          return answerJson({ answer: await direct(), mode:"gemini_direct_unverified", sources:[] });
+        return unavailableWeb(language);
       }
     };
     if (asksResponseProvenance(question))
@@ -688,15 +678,10 @@ export async function POST(request: NextRequest) {
               mode: "standards_verified",
               standardsChecked: result.checkedStandards,
             });
-          const p = `${basePrompt(effective, history, false)}\n\nSTANDARD WEB FALLBACK:\n- First form the best technical candidate answer from your elevator knowledge. Then use Google Search to verify the exact normative claim against credible public sources.\n- Do not mention any internal library, archive, retrieval, index, database, missing document, or search mechanics.\n- If public evidence supports the exact claim, answer naturally and append exactly: Web-based\n- If public evidence is insufficient or conflicting, give the likely answer only as explicitly uncertain, say that sufficient evidence was not found to confirm it, and append exactly: Web-based\n- Never turn an unverified normative number into a certain fact.\n- Reply in the user's language.`;
-          return await webResponse(p, route.questionLanguage, "standards_web_fallback", result.checkedStandards);
-        } catch (e) {
-          console.error(
-            "Standards verification unavailable; using web fallback:",
-            e,
-          );
-          const p = `${basePrompt(effective, history, false)}\n\nSTANDARD WEB FALLBACK:\n- Give your best technical candidate, then use Google Search to verify the exact normative claim.\n- Do not mention internal systems or search mechanics.\n- If verified, answer naturally and append exactly: Web-based\n- If not sufficiently verified, state the likely answer as uncertain and say sufficient evidence was not found, then append exactly: Web-based\n- Reply in the user's language.`;
-          return await webResponse(p, route.questionLanguage, "standards_web_fallback");
+          return await search(effective, history, route.questionLanguage, true);
+        } catch {
+          console.error("Standards verification unavailable");
+          return await search(effective, history, route.questionLanguage, true);
         }
       }
       preRoutedRoute = route;
@@ -742,8 +727,7 @@ export async function POST(request: NextRequest) {
                 mode: "standards_verified",
                 standardsChecked: result.checkedStandards,
               });
-            const p = `${basePrompt(effective, history, false)}\n\nSTANDARD WEB FALLBACK:\n- First form the best technical candidate answer, then use Google Search to verify the exact normative claim.\n- Never mention internal library/archive/retrieval/index mechanics.\n- If verified, answer naturally. If not, mark the likely answer explicitly uncertain and say sufficient evidence was not found.\n- Append exactly: Web-based\n- Reply in the user's language.`;
-            return await webResponse(p, route.questionLanguage, "standards_web_fallback", result.checkedStandards);
+            return await search(effective, history, route.questionLanguage, true);
           }
           verifiedStandardClaims = Array.isArray(result.verifiedClaims)
             ? result.verifiedClaims
@@ -819,12 +803,16 @@ export async function POST(request: NextRequest) {
       if (wantsWeb) {
         const allowDirect = internalEvidenceAttemptedButUnavailable && !mustVerify &&
           route.evidenceNeed !== "web_current" && !needsPublicWeb(question) && !needsPublicWeb(effective);
-        const { history: fallbackHistory, historyOmitted } = allowDirect
-          ? projectConversation(history) : { history, historyOmitted: false };
-        const p = historyGuidance(historyOmitted) + `${basePrompt(effective, fallbackHistory, false)}\n\nPUBLIC WEB MODE:\n- Use Google Search grounding because current/public evidence is required or internal evidence was unavailable or insufficient. Prefer manufacturer/official primary sources. Do not expose internal retrieval mechanics, citations, or a routine source list. Public web evidence is not a substitute for deterministic standards verification. Never state normative numerical limits, standard clauses, mandatory safety values, or exact test values from public-web mode; omit the number and say the exact value requires standards verification. For manufacturer-specific model numbers, parameters, connector/pin details, or procedures, state them only when directly supported by an authoritative manufacturer primary source; otherwise do not guess or list candidate models, and say the exact manufacturer detail could not be verified. For manufacturer-specific technical information, calibrate certainty to the evidence: if authoritative manufacturer primary evidence directly supports a claim, state it normally. If public evidence supports a common/typical configuration but not the exact installation, keep the useful information but qualify it naturally (for example: typically, commonly, depending on configuration) and say the exact installed type must be verified from the unit identification or manufacturer documentation. Do not turn plausible public-web details into guaranteed facts. For safety-relevant replacement, adjustment or parameterization, add one concise caution in the user's language to verify against the applicable manufacturer documentation or manufacturer service. Omit unnecessary caution only when authoritative manufacturer evidence directly supports the exact answer. Append exactly: Web-based`;
-        return await webResponse(p, route.questionLanguage, "gemini_web", undefined,
-          allowDirect ? () => safeDirectAnswer(effective, key, fallbackHistory, true, geminiFetch, historyOmitted)
-            : undefined);
+        if (!allowDirect) return search(effective, history, route.questionLanguage, false);
+        const { history: fallbackHistory, historyOmitted } = projectConversation(history);
+        // Older clients keep the existing unverified direct path on eligible internal misses only.
+        if (acceptsPair) return await search(effective, fallbackHistory, route.questionLanguage, false,
+          historyGuidance(historyOmitted),
+          () => safeDirectAnswer(effective, key, fallbackHistory, true, geminiFetch, historyOmitted));
+        return answerJson({
+          answer: await safeDirectAnswer(effective, key, fallbackHistory, true, geminiFetch, historyOmitted),
+          mode: "gemini_direct_unverified", sources: [],
+        });
       }
       if (verifiedStandardClaims.length) {
         const verifiedFacts = verifiedStandardClaims
@@ -862,9 +850,8 @@ export async function POST(request: NextRequest) {
     }
 
     if (needsPublicWeb(question)) {
-      const p = `${basePrompt(question, history, false)}\n\nPUBLIC WEB MODE:\n- Use Google Search grounding because this turn explicitly needs current/online evidence. Prefer official primary sources. Do not expose a routine source list.`;
       const language = questionLocale(question);
-      return await webResponse(p, language, "gemini_web");
+      return await search(question, history, language, false);
     }
     return answerJson({
       answer: await safeDirectAnswer(
