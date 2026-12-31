@@ -346,10 +346,38 @@ function formatAnswer(claims: VerifiedStandardClaim[], language?: string | null)
   return `In short:\n${claims[0].text}\n\nStandard evidence:\n${details}`;
 }
 
-function reviewedNumbers(value: string) {
-  return (value.match(/\d+(?:[.,]\d+)*/g) || []).map((item) =>
-    item.replace(",", "."),
-  );
+function reviewedNumbers(value: string, clause: string): string[] | null {
+  // Reject the whole comparison on unsupported syntax. Splitting a grouped
+  // value or dropping an unfamiliar digit can turn it into a false match.
+  if (/\p{N}(?![.,٫]\p{N})[^\p{L}\p{N}]+\p{N}/u.test(value)) return null;
+  const numbers: string[] = [];
+  for (const match of Array.from(value.matchAll(/\p{N}+(?:[.,٫]\p{N}+)*/gu))) {
+    const raw = match[0];
+    const before = value.slice(0, match.index!);
+    const after = value.slice(match.index! + raw.length);
+    if (/(?:[+\p{Dash}±∓﹢＋٫٬/⁄][\s\p{Cf}]*|[.,])$/u.test(before) ||
+        /^(?:[+\p{Dash}±∓﹢＋٫٬/⁄]|[eE](?!\p{L}))/u.test(after)) return null;
+    // Only the original literal citation is exempt, never a converted value.
+    if (raw === clause) continue;
+    const first = raw.charCodeAt(0);
+    const zero = [0x30, 0x660, 0x6f0].find(base => first >= base && first < base + 10);
+    if (zero === undefined) return null;
+    let normalized = "";
+    for (const char of raw) {
+      if (/[.,٫]/u.test(char)) {
+        normalized += ".";
+      } else {
+        const digit = char.charCodeAt(0) - zero;
+        if (digit < 0 || digit > 9) return null;
+        normalized += digit;
+      }
+    }
+    // A single period or comma followed by three digits can mark grouping.
+    if (!/^\d+(?:\.\d+)?$/.test(normalized) ||
+        (!raw.includes("٫") && /\.\d{3}$/.test(normalized))) return null;
+    numbers.push(normalized);
+  }
+  return numbers;
 }
 
 function verifyReviewedClaims(parsed: any, evidence: Evidence[], clauses: string[], question: string) {
@@ -388,8 +416,9 @@ function verifyReviewedClaims(parsed: any, evidence: Evidence[], clauses: string
     )) continue;
     // A number elsewhere in a chunk (or its next clause) is not evidence
     // for the claim. Exempt only the exact citation if repeated in prose.
-    const quoteNumbers = reviewedNumbers(quote);
-    if (reviewedNumbers(text).some((token) => token !== clause && !quoteNumbers.includes(token)))
+    const quoteNumbers = reviewedNumbers(quote, clause);
+    const claimNumbers = reviewedNumbers(text, clause);
+    if (!quoteNumbers || !claimNumbers || claimNumbers.some(token => !quoteNumbers.includes(token)))
       continue;
     const key = `${standard}:${clause}:${text.toLowerCase()}`;
     if (seen.has(key)) continue;

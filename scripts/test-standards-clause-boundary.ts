@@ -32,3 +32,5 @@ for (const [standard, claimed, actual, accepted] of [
   assert.equal(result.verifiedClaims.length, accepted ? 1 : 0);
 }
 console.log("PASS: exact parsed clause identity, no prefix-only citations");
+
+await import("./test-reviewed-citation-numbers.ts");
