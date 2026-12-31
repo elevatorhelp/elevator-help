@@ -40,6 +40,11 @@ async function fake(url,init){
   c.unverified=prompt.includes("without verified internal or web evidence");
  }else if(prompt.includes("Return ONLY valid JSON:")){
   c.router++;
+  if(c.routing==="503")return new Response("mock",{status:503});
+  if(c.routing==="json")return Response.json({candidates:[{content:{parts:[{text:"{"}]}}]});
+  if(c.routing==="locale")return Response.json({candidates:[{content:{parts:[{text:JSON.stringify({
+    intent:"unknown", evidenceNeed:"web_current",questionLanguage:c.tag,preferredSourceLanguage:c.source
+  })}]}}]});
   text=JSON.stringify({intent:c.path==="resolved"?"planning":["ordinary","direct"].includes(c.path)?"unknown":c.path==="internal"?"documentation":"standard",
     evidenceNeed:c.path==="ordinary"?"web_current":c.path==="direct"?"direct":c.path==="internal"?"internal":"standard",questionLanguage:c.lang});
  }else if(b.tools){
@@ -93,6 +98,11 @@ function load(filename){
     {log(){},info(){},warn(){},error:(...a)=>errors.push(a.map(String).join(" ").slice(0,160))});
   return exp;
 }
+const router=load("lib/router.ts");
+mocks.router={...router,routeQuestion:(...args)=>{
+  if(current.routing==="forcedAbsent")throw Error("forced no-route diagnostic");
+  return router.routeQuestion(...args);
+}};
 const {POST}=load("api/ask/route.ts");
 
 async function post(question,history=[]){
@@ -136,7 +146,67 @@ async function run(path,kind,lang){
  delete c.follow;
  observations.push(c);
 }
+async function checkLocales(){
+ const questions={ar:"كيف يعمل",fa:"چگونه کار می‌کند",de:"Wie funktioniert das",es:"¿Cómo funciona",en:"How does it work"};
+ const labels={ar:"المصدر: بحث على الويب",fa:"منبع: جست‌وجوی وب",de:"Quelle: Web-Recherche",es:"Fuente: búsqueda web",en:"Source: Web research"};
+ const unavailable={ar:"لم أتمكن",fa:"نتوانستم",de:"Ich konnte",es:"No pude",en:"I couldn't"};
+ function reset(lang,routing,kind,tag,source){
+   current={lang,routing,kind,tag,source,router:0,standard:0,search:0,direct:0,upserts:0};
+ }
+ async function checkPost(q,lang,routing,kind,standard=false){
+   reset(lang,routing,kind,42);
+   const out=await post(q);
+   assert.deepEqual([out.status,current.router,current.standard,current.search,current.direct],
+     [200,routing==="forcedAbsent"?0:1,Number(standard),1,0]);
+   if(kind==="linked"){
+     assert.equal(out.mode,standard?"standards_web_fallback":"gemini_web");
+     assert.equal(out.answer.split("\n\n").at(-1),labels[lang]);
+   }else{
+     assert.equal(out.mode,"gemini_direct_unverified");
+     assert.ok(out.answer.startsWith(unavailable[lang]));
+     assert.equal(current.upserts,0);
+   }
+ }
+ for(const [lang,prefix] of Object.entries(questions)){
+   for(const standard of [false,true]){
+     const q=prefix+(standard?" EN 81-20":" web");
+     for(const routing of ["503","json"]){
+       reset(lang,routing);
+       const r=await router.routeQuestion(q,[],fake);
+       assert.deepEqual([current.router,r.intent,r.questionLanguage,r.preferredSourceLanguage],
+         [2,standard?"standard":"general_technical",lang,lang]);
+       await checkPost(q,lang,routing,routing==="503"?"linked":"unlinked",standard);
+     }
+   }
+ }
+ for(const [tag,source,want,preferred] of [
+   ["AR-eg","pt-br","ar-EG","pt-BR"],["zh-hant-tw","de-AT","zh-Hant-TW","de-AT"],
+   [42,{}, "ar","ar"],["bad_tag","fr-CA","ar","fr-CA"],[null,null,"ar","ar"],[undefined,[],"ar","ar"]
+ ]){
+   reset("ar","locale","linked",tag,source);
+   const r=await router.routeQuestion(questions.ar,[],fake);
+   assert.deepEqual([current.router,r.questionLanguage,r.preferredSourceLanguage],[1,want,preferred]);
+ }
+ for(const tag of ["und","und-Latn","mul","zxx-US"]){
+   for(const [q,want] of [["هل",null],[questions.fa,"fa"]]){
+     reset("fa","locale","linked",tag,tag);
+     const r=await router.routeQuestion(q,[],fake);
+     assert.deepEqual([current.router,r.questionLanguage,r.preferredSourceLanguage],[1,want,want]);
+   }
+ }
+ const {questionLocale}=load("lib/question-locale.ts");
+ for(const q of ["هل","كيف چرا","Why wie", "كيف how","سلام","۱۲۳،؟","EN 81-20","HOW-42","wie_23","cable max","🧪","was"])
+   assert.equal(questionLocale(q),null);
+ assert.equal(questionLocale("What is the max cable length?"),"en");
+ await checkPost("web ۱۲۳؟","en","503","unlinked");
+ await checkPost(questions.ar+" web","ar","locale","linked");
+ // Deliberately escaping the router is a diagnostic only.
+ await checkPost(questions.ar+" web","ar","forcedAbsent","linked");
+ await checkPost(questions.fa+" web","fa","forcedAbsent","unlinked");
+ console.log("PASS: 20 fallback routes + POSTs, 14 normalized routes, unknowns, 2 extra POSTs and 2 forced no-route diagnostics");
+}
 (async()=>{
+ await checkLocales();
  for(const route of ["standard","resolved","ordinary","forced"])
   for(const kind of ["missing","empty","unlinked","index","range","linked","failure"])await run(route,kind,"en");
  for(const lang of ["de","fa","es","ar"])for(const kind of ["missing","linked"])await run("standard",kind,lang);

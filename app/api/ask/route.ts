@@ -1,3 +1,4 @@
+import { questionLocale } from "../../lib/question-locale";
 import { reviewedCitationSource } from "../../lib/ingestion-official-citation";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { NextRequest, NextResponse } from "next/server";
@@ -862,13 +863,7 @@ export async function POST(request: NextRequest) {
 
     if (needsPublicWeb(question)) {
       const p = `${basePrompt(question, history, false)}\n\nPUBLIC WEB MODE:\n- Use Google Search grounding because this turn explicitly needs current/online evidence. Prefer official primary sources. Do not expose a routine source list.`;
-      const language = /[؀-ۿ]/.test(question)
-        ? "fa"
-        : /[¿¡]|\b(?:qué|cuál|cómo|código)\b/i.test(question)
-          ? "es"
-          : /\b(?:was|wie|fehler|aufzug|quelle)\b/i.test(question)
-            ? "de"
-            : "en";
+      const language = questionLocale(question);
       return await webResponse(p, language, "gemini_web");
     }
     return answerJson({
