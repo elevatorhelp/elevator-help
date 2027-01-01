@@ -57,6 +57,11 @@ async function fake(url,init){
     evidenceNeed:c.path==="ordinary"?"web_current":c.path==="direct"?"direct":c.path==="internal"?"internal":"standard",questionLanguage:c.lang});
  }else if(b.tools){
   c.search++;
+  if(c.timing){
+   c.started();
+   await c.pending;
+   c.timing.push("outcome");
+  }
   if(c.kind==="failure"&&c.search===1)return new Response("mock unavailable",{status:503});
   const g={searchEntryPoint:{renderedContent:c.widget},webSearchQueries:Object.hasOwn(c,"queries")?c.queries:["Synthetic label"],groundingChunks:[{web:{uri:"https://example.org/public"}}]};
   const support={segment:{startIndex:0,endIndex:Buffer.byteLength(text),text},groundingChunkIndices:[0]};
@@ -110,6 +115,10 @@ function load(filename){
   };
   const record=(...args)=>capture?.logs.push(require("node:util").inspect(args,{depth:null}));
   const watch=(level,...args)=>{
+    if(current?.timing&&args[0]==="Gemini request budget"){
+     current.timing.push("budget");
+     current.snapshot=args[1];
+    }
     if(current?.helper)current.events.push([level,...args]);
     else if(level==="error"&&!capture)errors.push(args.map(String).join(" ").slice(0,160));
     else record(...args);
@@ -276,6 +285,53 @@ async function checkMessageIds(widget,protocol){
  console.log("PASS: fixed-clock IDs, edit prefix, WEB follow-up, pending and session reset");
 }
 
+async function checkSettlement(widget){
+ const quota=mocks["daily-question-quota"],original=quota.reserveDailyQuestion;
+ const outcomes=[];
+ try{
+  for(const kind of ["linked","refused","failure","old","direct"]){
+   const deferred=kind!=="old"&&kind!=="direct";
+   const c=current={path:kind==="direct"?"direct":"ordinary",kind,lang:"en",
+    paired:kind!=="old",widget:kind==="refused"?widget+" ":widget,
+    router:0,standard:0,search:0,direct:0,upserts:0,timing:[]};
+   let resume,remaining=10;
+   const started=new Promise(resolve=>{c.started=resolve});
+   c.pending=new Promise(resolve=>{resume=resolve});
+   quota.reserveDailyQuestion=async()=>{
+    c.timing.push("reserve");
+    return {status:"reserved",reservation:{limit:10,remaining:--remaining}};
+   };
+   quota.releaseDailyQuestion=async()=>{c.timing.push("release");remaining++};
+   const result=post("Describe the sample.");
+   if(deferred){
+    await Promise.race([started,result.then(()=>{throw Error("Expected deferred WEB request")})]);
+    // Let pending settlement microtasks complete before the transport resolves.
+    await new Promise(resolve=>setImmediate(resolve));
+   }
+   const during=c.timing.slice();
+   resume();
+   const out=await result;
+   assert.equal(out.status,200);
+   assert.equal(c.private,true);
+   assert.equal(out.mode,kind==="linked"?"gemini_web":kind==="direct"?"gemini_direct":"gemini_direct_unverified");
+   assert.equal(out.answer,["linked","direct"].includes(kind)?copy.en:"Web search is temporarily unavailable.");
+   assert.deepEqual([c.router,c.search,c.direct,c.standard,c.upserts],[1,Number(deferred),Number(kind==="direct"),0,0]);
+   const used=kind==="old"?1:2;
+   assert.deepEqual(c.snapshot,{limit:5,used,remaining:5-used});
+   assert.deepEqual(out.dailyQuestions,{limit:10,remaining:9});
+   outcomes.push({kind,deferred,during,order:c.timing,remaining,reported:out.dailyQuestions.remaining});
+   console.log("Settlement",kind,c.timing.join("/"),"balance",remaining,"reported",out.dailyQuestions.remaining);
+  }
+  for(const x of outcomes){
+   if(x.deferred)assert.deepEqual(x.during,["reserve"],x.kind);
+   assert.deepEqual(x.order,x.deferred?["reserve","outcome","budget"]:["reserve","budget"],x.kind);
+   assert.equal(x.remaining,x.reported,x.kind);
+  }
+ }finally{
+  quota.reserveDailyQuestion=original;
+  delete quota.releaseDailyQuestion;
+ }
+}
 async function checkPair(){
  const {nativeChips,mountSuggestions,protocol}=load("lib/native-search.ts");
  const template=fs.readFileSync(path.join(root,"lib/native-search.ts"),"utf8").split(String.fromCharCode(96))[1];
@@ -283,6 +339,7 @@ async function checkPair(){
  const chip='    <a class="chip" href="'+url+'">Synthetic label</a>\n';
  const widget=(body=chip)=>template+body+"  </div>\n</div>\n";
  const good=widget();
+ await checkSettlement(good);
  await checkMessageIds(good,protocol);
  assert.equal(require("node:crypto").createHash("sha256").update(widget('    <a class="chip" href="LINK">LABEL</a>\n')).digest("hex"),"79f3a2df868b5f56c255baaac13171c855da48800a979cfb29c81f81d9d57989");
  assert.equal(template.split("</style>")[0].slice(7).length,1900);

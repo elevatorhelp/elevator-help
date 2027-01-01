@@ -815,7 +815,7 @@ export async function POST(request: NextRequest) {
       if (wantsWeb) {
         const allowDirect = internalEvidenceAttemptedButUnavailable && !mustVerify &&
           route.evidenceNeed !== "web_current" && !needsPublicWeb(question) && !needsPublicWeb(effective);
-        if (!allowDirect) return search(effective, history, route.questionLanguage, false);
+        if (!allowDirect) return await search(effective, history, route.questionLanguage, false);
         const { history: fallbackHistory, historyOmitted } = projectConversation(history);
         // Older clients keep the existing unverified direct path on eligible internal misses only.
         if (acceptsPair) return await search(effective, fallbackHistory, route.questionLanguage, false,
