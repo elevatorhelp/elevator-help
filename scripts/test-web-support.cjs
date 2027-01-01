@@ -169,6 +169,93 @@ function checkPairUI(widget){
  assert.equal(JSON.stringify(failed).includes(message.text),false);
 }
 
+async function checkMessageIds(widget,protocol){
+ const source=fs.readFileSync(path.join(root,"page.tsx"),"utf8");
+ const js=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,
+   module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX}}).outputText;
+ const element=(type,props,key)=>({type,props,key});
+ let clock=100,cursor=0,slots=[],cleanup,session="A",release,signal;
+ const requests=[];
+ const hooks={
+   useState(initial){
+     const i=cursor++,state=slots;
+     if(!(i in state))state[i]=initial;
+     return [state[i],value=>{state[i]=typeof value==="function"?value(state[i]):value}];
+   },
+   useRef(initial){return slots[cursor++]??={current:initial}},
+   useLayoutEffect(fn){cleanup??=fn()},useEffect(){}
+ };
+ const imports={
+   "react/jsx-runtime":{jsx:element,jsxs:element},react:hooks,
+   "@clerk/nextjs":{useAuth:()=>({isLoaded:true,isSignedIn:true,userId:"fixture",
+     sessionId:session,getToken:async()=>"fixture"})},
+   "./lib/native-search":load("lib/native-search.ts"),
+   "./lib/conversation-context":load("lib/conversation-context.ts"),
+   "./lib/conversation-edit":load("lib/conversation-edit.ts"),
+   "./lib/starter-actions":{starterActions:[]},"./lib/safe-markdown":{}
+ };
+ const direct=()=>Response.json({answer:"Local answer.",mode:"gemini_direct"});
+ const exp={};
+ new Function("exports","require","process","fetch","Date",js)(exp,id=>imports[id]||denied(),
+   {env:{NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY:"fixture"}},async(url,init)=>{
+     if(url!=="/api/ask")denied();
+     const body=JSON.parse(init.body);
+     requests.push(body);
+     if(body.question==="Pending"){
+       signal=init.signal;
+       return new Promise(resolve=>{release=()=>resolve(direct())});
+     }
+     return body.question==="Revised"
+       ? Response.json({answer:"Web answer.",mode:"gemini_web",widget,protocol,label:"Web"})
+       : direct();
+   },class extends Date {static now(){return clock}});
+ const home=()=>exp.default().type();
+ function render(){cursor=0;const node=home();return node.type(node.props)}
+ function find(node,name){
+   if(Array.isArray(node))return node.flatMap(item=>find(item,name));
+   if(!node?.props)return [];
+   return [...(node.type?.name===name||node.props.className===name?[node]:[]),
+     ...find(node.props.children,name)];
+ }
+ const box=()=>find(render(),"SendBox")[0].props;
+ const messages=()=>slots.find(Array.isArray);
+ const ids=()=>messages().map(m=>m.id);
+ const submit=text=>{box().onChange(text);return box().onSubmit()};
+ await submit("First");
+ clock=101; // Old assistant Date.now()+1 equals the next user's Date.now().
+ await submit("Second");
+ const original=ids();
+ const edit=find(render(),"editMessageButton")[1].props.onClick;
+ edit();
+ find(render(),"messageEditor")[0].props.children[0].props.onChange({target:{value:"Revised"}});
+ find(render(),"messageEditor")[0].props.onSubmit({preventDefault(){}});
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(requests[2].question,"Revised");
+ assert.deepEqual(requests[2].history.map(m=>m.content),["First","Local answer."],
+   "editing second user turn must retain first pair; original IDs "+original.join(","));
+ assert.equal(new Set(original).size,4);
+ assert.deepEqual(ids().slice(0,3),original.slice(0,3));
+ assert.ok(ids()[3]>original[3]);
+ assert.equal(find(render(),"SearchPair").length,1);
+ await submit("Next");
+ assert.equal(new Set(ids()).size,6);
+ assert.deepEqual(requests[3].history.at(-1),{role:"assistant",mode:"gemini_web"});
+ const pending=submit("Pending");
+ await Promise.resolve();
+ assert.equal(find(render(),"editMessageButton").length,0);
+ assert.equal(box().loading,true);
+ const previous=home().key;
+ cleanup();session="B";slots=[];cleanup=undefined;
+ assert.notEqual(home().key,previous);
+ assert.equal(signal.aborted,true);
+ render();release();await pending;
+ assert.deepEqual(messages(),[]);
+ await submit("Fresh");
+ assert.deepEqual(ids(),original.slice(0,2));
+ assert.deepEqual(requests.at(-1).history,[]);
+ console.log("PASS: fixed-clock IDs, edit prefix, WEB follow-up, pending and session reset");
+}
+
 async function checkPair(){
  const {nativeChips,mountSuggestions,protocol}=load("lib/native-search.ts");
  const template=fs.readFileSync(path.join(root,"lib/native-search.ts"),"utf8").split(String.fromCharCode(96))[1];
@@ -176,6 +263,7 @@ async function checkPair(){
  const chip='    <a class="chip" href="'+url+'">Synthetic label</a>\n';
  const widget=(body=chip)=>template+body+"  </div>\n</div>\n";
  const good=widget();
+ await checkMessageIds(good,protocol);
  assert.equal(require("node:crypto").createHash("sha256").update(widget('    <a class="chip" href="LINK">LABEL</a>\n')).digest("hex"),"79f3a2df868b5f56c255baaac13171c855da48800a979cfb29c81f81d9d57989");
  assert.equal(template.split("</style>")[0].slice(7).length,1900);
  assert.equal(nativeChips(widget(chip.repeat(5))).length,5);

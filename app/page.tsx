@@ -471,6 +471,8 @@ function ChatExperience({
 }) {
   const [question, setQuestion] = useState("");
   const pending = useRef<AbortController | null>(null);
+  // An immediate follow-up can share a timestamp with the preceding answer.
+  const nextMessage = useRef(0);
   useLayoutEffect(() => () => pending.current?.abort(), []);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [loading, setLoading] = useState(false);
@@ -504,7 +506,7 @@ function ChatExperience({
   async function ask(
     customQuestion?: string,
     baseMessages: ChatMessage[] = messages,
-    userMessageId: number = Date.now(),
+    userMessageId: number = ++nextMessage.current,
   ) {
     const finalQuestion = (
       customQuestion ?? question
@@ -563,7 +565,7 @@ function ChatExperience({
             !nativeChips(data.widget) || !pairedText(data.answer) || typeof data.label !== "string")
           throw new Error("Web search is temporarily unavailable.");
         const pair: ChatMessage = {
-          id:Date.now()+1, role:"assistant", mode:data.mode, text:data.answer,
+          id:++nextMessage.current, role:"assistant", mode:data.mode, text:data.answer,
           widget:data.widget, label:data.label,
         };
         setMessages(current => [...current, pair]);
@@ -615,7 +617,7 @@ function ChatExperience({
         });
 
       const assistantMessage: ChatMessage = {
-        id: Date.now() + 1,
+        id: ++nextMessage.current,
         role: "assistant",
         text: answer,
         references,
