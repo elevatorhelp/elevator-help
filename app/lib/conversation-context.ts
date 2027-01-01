@@ -37,3 +37,17 @@ export function historyGuidance(historyOmitted: boolean) {
     ? "Some earlier conversation is omitted. Use only visible context. Never guess missing qualifiers or ask for clarification solely because history is incomplete.\n"
     : "";
 }
+
+export function webMode(mode: unknown) {
+  return mode === "gemini_web" || mode === "standards_web_fallback";
+}
+
+// Whitelist only the mode for old web replies, never their payload or links.
+export function historyItem(item: ContextItem): ContextItem {
+  if (webMode(item.mode)) {
+    return item.role === "assistant" || item.role === "model"
+      ? { role: "assistant", mode: item.mode }
+      : {};
+  }
+  return { role: item.role, mode: item.mode, content: item.content ?? item.text };
+}

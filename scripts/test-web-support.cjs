@@ -17,7 +17,7 @@ const env={CORTEX_LEARNING_ENABLED:"true",CORTEX_DB:{prepare(sql){
 }}};
 const mocks={
   cloudflare:{getCloudflareContext:()=>({env})}, server:{NextResponse:Response},
-  "request-auth":{authorizeChatRequest:async()=>({ok:true,userId:"fixture"})},
+  "request-auth":{authorizeChatRequest:async()=>({ok:true,userId:current?.anonymous?null:"fixture"})},
   "daily-question-quota":{reserveDailyQuestion:async()=>({status:"disabled"})},
   "ingestion-published-reader":{publishedArchiveEnv:e=>e},
   "retrieval-backend":{multilingualRetrievalFromEnv:()=>undefined,
@@ -34,7 +34,8 @@ async function fake(url,init){
  if(url !== "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent?key=fake" ||
     init?.method !== "POST") denied();
  const c=current,b=JSON.parse(init.body),prompt=b.contents[0].parts[0].text;
- let text=copy[c.lang],groundingMetadata,parts;
+ if(prompt.includes("WEB_PRIVATE_SENTINEL"))denied();
+ let text=c.raw??copy[c.lang],groundingMetadata,parts;
  if(c.follow){
   c.history=prompt.includes("[response provenance: answered with public-web grounding]");
   c.unverified=prompt.includes("without verified internal or web evidence");
@@ -50,7 +51,7 @@ async function fake(url,init){
  }else if(b.tools){
   c.search++;
   if(c.kind==="failure"&&c.search===1)return new Response("mock unavailable",{status:503});
-  const g={webSearchQueries:["public sample"],groundingChunks:[{web:{uri:"https://example.org/public"}}]};
+  const g={searchEntryPoint:{renderedContent:c.widget},webSearchQueries:Object.hasOwn(c,"queries")?c.queries:["Synthetic label"],groundingChunks:[{web:{uri:"https://example.org/public"}}]};
   const support={segment:{startIndex:0,endIndex:Buffer.byteLength(text),text},groundingChunkIndices:[0]};
   if(c.kind==="empty")groundingMetadata={};
   if(c.kind==="unlinked")groundingMetadata=g;
@@ -76,11 +77,11 @@ async function fake(url,init){
     groundingMetadata={...g,groundingSupports:g.second?[support,g.second]:[support]};
   }
  }else c.direct++;
- return Response.json({candidates:[{content:{parts:parts || [{text}]},groundingMetadata}]});
+ return Response.json({candidates:[{finishReason:c.reason||"STOP",content:{parts:parts || [{text}]},groundingMetadata}]});
 };
 function load(filename){
   if(cache[filename])return cache[filename];
-  const src=fs.readFileSync(path.join(root,filename));
+  const src=fs.readFileSync(path.join(root,filename),"utf8")+(filename==="api/ask/route.ts"?"\nexport {validateWebSupport,callGeminiResult};":"");
 
   const js=ts.transpileModule(src.toString(),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
   const exp=cache[filename]={};
@@ -103,12 +104,12 @@ mocks.router={...router,routeQuestion:(...args)=>{
   if(current.routing==="forcedAbsent")throw Error("forced no-route diagnostic");
   return router.routeQuestion(...args);
 }};
-const {POST}=load("api/ask/route.ts");
+const {POST,validateWebSupport,callGeminiResult}=load("api/ask/route.ts");
 
 async function post(question,history=[]){
- const req=new Request("https://fixture.invalid/api/ask",{method:"POST",body:JSON.stringify({question,history})});
+ const req=new Request("https://fixture.invalid/api/ask",{method:"POST",headers:current.paired?{"x-search-display":"native-pair-v1",origin:current.foreign?"https://other.invalid":"https://fixture.invalid"}:{},body:JSON.stringify({question,history})});
  req.nextUrl=new URL(req.url);
- const res=await POST(req);return {status:res.status,...await res.json()};
+ const res=await POST(req);current.private=res.headers.get("cache-control")==="private, no-store";return {status:res.status,...await res.json()};
 }
 async function run(path,kind,lang){
  const c=current={path,kind,lang,router:0,standard:0,search:0,direct:0,upserts:0};
@@ -125,31 +126,207 @@ async function run(path,kind,lang){
    assert.equal(c.mode,path==="archive"?"standards_verified":"gemini_direct");
    assert.equal(c.search+c.upserts,0);
  }else{
-   const ok=["linked","parts","suffix","multiQuery","extraChunk"].includes(kind);
-   assert.equal(c.search,1);
-   assert.equal(c.history,ok);
-   assert.equal(c.unverified,!ok);
-   assert.equal(c.upserts,Number(ok&&!["multiQuery","extraChunk"].includes(kind)));
-   assert.equal(c.direct,Number(path==="internal"&&kind==="failure"));
-   if(ok){
-     assert.equal(c.mode,["ordinary","resolved"].includes(path)?"gemini_web":"standards_web_fallback");
-     assert.ok(out.answer.includes(copy[lang]));
-     assert.equal(c.label,{de:"Quelle: Web-Recherche",en:"Source: Web research",es:"Fuente: búsqueda web",ar:"المصدر: بحث على الويب",fa:"منبع: جست‌وجوی وب"}[lang]);
-   }else{
-     assert.equal(c.mode,"gemini_direct_unverified");
-     if(!c.direct){
-       assert.ok(!out.answer.includes(copy[lang]));
-       assert.ok(out.answer.startsWith({de:"Ich konnte",en:"I couldn't",es:"No pude",ar:"لم أتمكن",fa:"نتوانستم"}[lang]));
-     }
-   }
+   assert.deepEqual([c.search,c.history,c.unverified,c.upserts,c.direct],[0,false,true,0,Number(path==="internal")]);
+   assert.equal(c.mode,"gemini_direct_unverified");
+   if(path!=="internal")assert.equal(out.answer,unavailable[lang]);
  }
  delete c.follow;
  observations.push(c);
 }
+const unavailable={ar:"البحث على الويب غير متاح مؤقتًا.",fa:"جست‌وجوی وب موقتاً در دسترس نیست.",de:"Die Websuche ist vorübergehend nicht verfügbar.",es:"La búsqueda web no está disponible temporalmente.",en:"Web search is temporarily unavailable."};
+function checkPairUI(widget){
+ const src=fs.readFileSync(path.join(root,"page.tsx"),"utf8")+"\nexport {SearchPair};";
+ const js=ts.transpileModule(src,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX}}).outputText;
+ const element=(type,props,key)=>({type,props,key});
+ let visible=false,effect;
+ const host={};
+ const imports={
+   "react/jsx-runtime":{jsx:element,jsxs:element},
+   "@clerk/nextjs":{},
+   react:{useRef:()=>({current:host}),useLayoutEffect:f=>{effect=f},
+     useState:()=>[visible,v=>{visible=v}]},
+   "./lib/native-search":load("lib/native-search.ts"),
+   "./lib/conversation-context":load("lib/conversation-context.ts"),
+   "./lib/conversation-edit":{},"./lib/starter-actions":{},"./lib/safe-markdown":{}
+ };
+ const exp={};
+ new Function("exports","require","process","fetch",js)(exp,id=>imports[id]||denied(),{env:{}},denied);
+ const message={text:"Native fixture.",label:"Separate label",widget};
+ const render=()=>exp.SearchPair({message}).props.children;
+ assert.equal(render()[1].props.hidden,true);
+ host.attachShadow=()=>host.shadowRoot={replaceChildren(x){this.tree=x}};
+ const cleanup=effect();
+ const [pair,container]=render();
+ assert.equal(container.props.hidden,false);
+ assert.deepEqual(pair.props.children.map(n=>n.props.children),[message.label,message.text]);
+ assert.ok(host.shadowRoot.tree);
+ cleanup();assert.equal(host.shadowRoot.tree,undefined);
+ visible=false;
+ host.shadowRoot.replaceChildren=()=>{throw Error("mount failure")};
+ render();effect();
+ const failed=render();
+ assert.equal(failed[1].props.hidden,true);
+ assert.equal(JSON.stringify(failed).includes(message.text),false);
+}
+
+async function checkPair(){
+ const {nativeChips,mountSuggestions,protocol}=load("lib/native-search.ts");
+ const template=fs.readFileSync(path.join(root,"lib/native-search.ts"),"utf8").split(String.fromCharCode(96))[1];
+ const url="https://vertexaisearch.cloud.google.com/grounding-api-redirect/SYNTHETIC_123";
+ const chip='    <a class="chip" href="'+url+'">Synthetic label</a>\n';
+ const widget=(body=chip)=>template+body+"  </div>\n</div>\n";
+ const good=widget();
+ assert.equal(require("node:crypto").createHash("sha256").update(widget('    <a class="chip" href="LINK">LABEL</a>\n')).digest("hex"),"79f3a2df868b5f56c255baaac13171c855da48800a979cfb29c81f81d9d57989");
+ assert.equal(template.split("</style>")[0].slice(7).length,1900);
+ assert.equal(nativeChips(widget(chip.repeat(5))).length,5);
+ assert.equal(nativeChips(widget(chip.replace(url,"https://www.google.com/search?q=synthetic"))).length,1);
+ const rejected=[undefined,null,{},widget(""),widget(chip.repeat(6)),good+" ",good.replace("<style>","<style>@import 'x';"),
+   good.replace("flex","url(https://example.invalid)"),good.replace("<svg","<svg onload='x'"),good.replace("<path","<image"),
+   good.replace("<a ","<a onclick='x' "),good.replace("Synthetic","&#60;"),good.replace("Synthetic","<script>"),
+   good.replace("Synthetic","\u202e"),good.replace("Synthetic","\n"),good.replace(url,"javascript:alert(1)"),
+   good.replace(url,url+"?target=evil"),good.replace(url,url+"%2f"),good.replace(".com/",".com.evil/"),
+   good.replace(url,"https://www.google.com/search?q=x&next=y"),good.replace(url,url+"/../x")];
+ for(const bad of rejected)assert.equal(nativeChips(bad),null);
+ const nodes=[];
+ function node(tag){
+   const el={tag,children:[],append(...x){this.children.push(...x)},setAttribute(k,v){this[k]=v},sheet:tag==="style"};
+   nodes.push(el);return el;
+ }
+ globalThis.document={createDocumentFragment:()=>node("fragment"),createElement:node,createElementNS:(ns,t)=>node(t)};
+ const host={attachShadow:()=>({replaceChildren(x){this.tree=x}})};
+ try{
+   checkPairUI(good);
+   nodes.length=0;
+   assert.equal(mountSuggestions(host,good),true);
+   assert.equal(nodes.find(n=>n.tag==="style").textContent,template.split("</style>")[0].slice(7));
+   assert.equal(nodes.filter(n=>n.tag==="svg").length,2);
+   assert.equal(nodes.filter(n=>n.tag==="path").length,8);
+   assert.equal(nodes.filter(n=>n.tag==="circle").length,1);
+   const a=nodes.find(n=>n.tag==="a");
+   assert.deepEqual([a.href,a.textContent,a.className],[url,"Synthetic label","chip"]);
+   const count=nodes.length;
+   assert.equal(mountSuggestions(host,rejected[6]),false);
+   assert.equal(nodes.length,count);
+ }finally{delete globalThis.document}
+ async function ask(opts={}){
+   const c=current={path:"ordinary",lang:"en",router:0,search:0,direct:0,standard:0,upserts:0,
+     kind:"linked",widget:good,paired:true,...opts};
+   const out=await post("Describe the sample.");
+   assert.equal(c.upserts,0);
+   assert.equal(c.search,opts.blocked?0:1);
+   assert.equal(c.direct,opts.expectedDirect??0);
+   assert.equal(c.private,true);
+   return out;
+ }
+ for(const lang of Object.keys(copy))for(const path of ["ordinary","standard","forced"]){
+   const out=await ask({lang,path});
+   assert.equal(out.answer,copy[lang]);
+   assert.equal(out.widget,good);assert.equal(out.protocol,protocol);
+   assert.equal(out.mode,path==="ordinary"?"gemini_web":"standards_web_fallback");
+   assert.equal(out.label,load("lib/source-label.ts").webSourceLabel(lang));
+ }
+ const exact=" پاسخ می\u200cرسد.\r\n\tالف\u200dب.\n";
+ const faLabel="نمونه\u200cها الف\u200dب";
+ const faWidget=good.replace("Synthetic label",faLabel);
+ const localized=await ask({raw:exact,widget:faWidget,queries:[faLabel],lang:"fa"});
+ assert.equal(localized.answer,exact);assert.equal(localized.widget,faWidget);
+ const two=widget(chip+chip.replace("Synthetic label","Second"));
+ assert.equal((await ask({widget:two,queries:["Synthetic label","Second"]})).widget,two);
+ for(const opts of [{queries:undefined},{queries:[]},{queries:["different"]},{queries:["Synthetic label","extra"]},
+   {widget:two,queries:["Second","Synthetic label"]},{queries:[42]},{raw:"a\rb"},{raw:"a\u0000b"},{raw:"a\u202eb"},
+   {raw:"a\u2066b"},{raw:"\tPRIMARY BEHAVIOR: leak\n"},{raw:"https://example.invalid\n"},
+   {widget:good.replace("Synthetic","A\u202e"),queries:["A\u202e label"]},
+   {path:"internal",widget:undefined}]){
+   const out=await ask(opts);
+   assert.equal(out.mode,"gemini_direct_unverified");
+   assert.equal(out.widget,undefined);assert.equal(out.answer,unavailable.en);
+ }
+ const old=await ask({path:"internal",paired:false,blocked:true,expectedDirect:1});
+ assert.equal(old.mode,"gemini_direct_unverified");assert.equal(old.answer,copy.en);
+ console.log("PASS: exact multiline/joiners, ordered pair, 14 rejection controls, old-client direct once");
+ for(const opt of [{blocked:true,foreign:true},{blocked:true,anonymous:true},{blocked:true,paired:false},
+   {widget:undefined},{widget:rejected[8]},{kind:"partial"},{kind:"suffix"},{kind:"parts"},{kind:"failure"},
+   {raw:"<b>unsafe</b>"},{raw:"\tIncomplete:\r\n"},{raw:"Incomplete:"},{reason:"MAX_TOKENS"}]){
+   const out=await ask(opt);
+   assert.equal(out.mode,"gemini_direct_unverified");
+   assert.equal(out.widget,undefined);
+   assert.equal(out.answer,unavailable.en);
+ }
+ console.log("PASS: native shape + 21 rejects, static DOM fidelity, 15 linked cases and 13 guarded responses");
+}
+
+async function checkContainment(){
+ await assert.rejects(callGeminiResult("fixture","fake",true,denied),/WEB_DISPLAY_UNAVAILABLE/);
+ const {historyItem}=load("lib/conversation-context.ts");
+ for(const mode of ["gemini_web","standards_web_fallback"]){
+   const old={role:"assistant",mode,text:"WEB_PRIVATE_SENTINEL",content:"WEB_PRIVATE_SENTINEL",references:["WEB_PRIVATE_SENTINEL"]};
+   assert.deepEqual(historyItem(old),{role:"assistant",mode});
+   current={lang:"en",path:"direct",router:0,direct:0,search:0,upserts:0};
+   assert.equal((await post("Explain the sample.",[old])).mode,"gemini_direct");
+   current.follow=true;
+   assert.equal((await post("Where did the answer come from?",[old])).mode,"provenance_answer");
+   assert.equal(current.history,true);
+ }
+ // Test the retained evidence validator directly, never enable a search.
+ for(const kind of ["linked","parts","missing","empty","unlinked","index","range","partial","middle","utf16","badText","badPart","badURI","private","unsafe","mixed","suffix","fragment"]){
+   current={lang:"ar",kind,search:0};
+   const sample=await fake("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent?key=fake",
+     {method:"POST",body:JSON.stringify({contents:[{parts:[{text:"fixture"}]}],tools:[]})});
+   const candidate=(await sample.json()).candidates[0];
+   if(["linked","parts"].includes(kind))validateWebSupport(candidate);
+   else assert.throws(()=>validateWebSupport(candidate));
+ }
+ await checkSession();
+ console.log("PASS: transport interlock, history redaction, 18 isolated validator cases, session switch and late reply");
+}
+
+async function checkSession(){
+ const src=fs.readFileSync(path.join(root,"page.tsx"),"utf8");
+ const js=ts.transpileModule(src,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX}}).outputText;
+ const element=(type,props,key)=>({type,props,key});
+ let auth={isLoaded:true,isSignedIn:true,userId:"one",sessionId:"session",getToken:async()=>"fixture"};
+ let cleanup,submit,finish,signal;
+ const writes=[];
+ const imports={
+   "react/jsx-runtime":{jsx:element,jsxs:element},
+   "@clerk/nextjs":{useAuth:()=>auth},
+   react:{useRef:current=>({current}),useLayoutEffect:f=>{cleanup=f()},useEffect(){},
+     useState:x=>[x===""?"fixture":x,v=>writes.push(v)]},
+   "./lib/native-search":load("lib/native-search.ts"),
+   "./lib/conversation-context":load("lib/conversation-context.ts"),
+   "./lib/conversation-edit":{},"./lib/starter-actions":{starterActions:[]},"./lib/safe-markdown":{}
+ };
+ const exp={};
+ new Function("exports","require","process","fetch",js)(exp,id=>imports[id]||denied(),
+   {env:{NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY:"fixture"}},(_,init)=>{
+     signal=init.signal;
+     return new Promise(resolve=>{finish=resolve});
+   });
+ const rootElement=exp.default();
+ const render=()=>rootElement.type();
+ const first=render();
+ auth={...auth,sessionId:"other"};assert.notEqual(first.key,render().key);
+ auth={...auth,sessionId:"session",userId:"two"};assert.notEqual(first.key,render().key);
+ auth={...auth,isSignedIn:false};assert.equal(render().props.canAsk,false);
+ function visit(node){
+   if(Array.isArray(node))return node.forEach(visit);
+   if(!node?.props)return;
+   if(node.props.onSubmit)submit=node.props.onSubmit;
+   visit(node.props.children);
+ }
+ visit(first.type(first.props));
+ const request=submit();
+ await Promise.resolve();
+ cleanup();
+ assert.equal(signal.aborted,true);
+ const count=writes.length;
+ finish(Response.json({answer:"late",mode:"gemini_direct"}));
+ await request;
+ assert.equal(writes.length,count);
+}
+
 async function checkLocales(){
  const questions={ar:"كيف يعمل",fa:"چگونه کار می‌کند",de:"Wie funktioniert das",es:"¿Cómo funciona",en:"How does it work"};
- const labels={ar:"المصدر: بحث على الويب",fa:"منبع: جست‌وجوی وب",de:"Quelle: Web-Recherche",es:"Fuente: búsqueda web",en:"Source: Web research"};
- const unavailable={ar:"لم أتمكن",fa:"نتوانستم",de:"Ich konnte",es:"No pude",en:"I couldn't"};
  function reset(lang,routing,kind,tag,source){
    current={lang,routing,kind,tag,source,router:0,standard:0,search:0,direct:0,upserts:0};
  }
@@ -157,15 +334,10 @@ async function checkLocales(){
    reset(lang,routing,kind,42);
    const out=await post(q);
    assert.deepEqual([out.status,current.router,current.standard,current.search,current.direct],
-     [200,routing==="forcedAbsent"?0:1,Number(standard),1,0]);
-   if(kind==="linked"){
-     assert.equal(out.mode,standard?"standards_web_fallback":"gemini_web");
-     assert.equal(out.answer.split("\n\n").at(-1),labels[lang]);
-   }else{
-     assert.equal(out.mode,"gemini_direct_unverified");
-     assert.ok(out.answer.startsWith(unavailable[lang]));
-     assert.equal(current.upserts,0);
-   }
+     [200,routing==="forcedAbsent"?0:1,Number(standard),0,0]);
+   assert.equal(out.mode,"gemini_direct_unverified");
+   assert.equal(out.answer,unavailable[lang]);
+   assert.equal(current.upserts,0);
  }
  for(const [lang,prefix] of Object.entries(questions)){
    for(const standard of [false,true]){
@@ -206,6 +378,8 @@ async function checkLocales(){
  console.log("PASS: 20 fallback routes + POSTs, 14 normalized routes, unknowns, 2 extra POSTs and 2 forced no-route diagnostics");
 }
 (async()=>{
+ await checkPair();
+ await checkContainment();
  await checkLocales();
  for(const route of ["standard","resolved","ordinary","forced"])
   for(const kind of ["missing","empty","unlinked","index","range","linked","failure"])await run(route,kind,"en");
@@ -218,5 +392,5 @@ async function checkLocales(){
  assert.equal(observations.length,53);
  assert.equal(unexpected,0);
  finished=true;
- console.log("PASS: 53 web support and provenance cases, including 7 forced diagnostics");
+ console.log("PASS: 53 containment and provenance paths, including 7 forced diagnostics");
 })().catch(e=>{console.error(e.stack,current,errors.slice(-2));process.exitCode=1});
