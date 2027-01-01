@@ -7,7 +7,10 @@ for (const [standard, claimed, actual, accepted] of [
   ["ZX 410-22", "4.2", "4.20", false],
   ["QRS SPEC 900-7", "5.3", "5.3.1", false],
   ["ISO 25745-2:2015", "A.2", "A.20", false],
-  ["UV 123-9:2026", "7.1", "7.1", true],
+  // A correct clause does not establish edition ownership from vector metadata.
+  ["UV 123-9:2026", "7.1", "7.1", false],
+  ["UV 123-9", "7.1", "7.1", true],
+  ["ISO 25745-2", "A.2", "A.20", false],
 ] as const) {
   const quote = "Synthetic requirement for testing source identity only.";
   const result = await answerStandardsQuestion(
@@ -85,5 +88,55 @@ for (const [name, expected, source, quote, text, clause = "4.2", questionLanguag
 }
 assert.deepEqual(mismatches, []);
 console.log("PASS: non-reviewed quote boundaries and quantities", cases.length);
+
+// Discovery matches cannot establish which edition owns a section.
+const wanted = "ZX 410-22:2026", older = "ZX 410-22:2020", bare = "ZX 410-22";
+const ask = (code: string) => `What does ${code} clause 4.2 say?`;
+const editionFailures: string[] = [];
+for (const [name, original, effective, owner, claim, index] of [
+  ["incidental", wanted, wanted, older, wanted, false],
+  ["wrong claim", wanted, wanted, older, older, false],
+  ["index incidental", wanted, wanted, older, wanted, true],
+  ["index wrong claim", wanted, wanted, older, older, true],
+  ["metadata alone", wanted, wanted, wanted, wanted, false],
+  ["index alone", wanted, wanted, wanted, wanted, true],
+  ["dropped", wanted, bare, bare, bare, false],
+  ["conflict", wanted, older, older, older, false],
+  ["normalized only", bare, wanted, wanted, wanted, false],
+  ["unspecified", bare, bare, bare, bare, false],
+  ["index unspecified", bare, bare, bare, bare, true],
+] as const) {
+  const source = (owner === older ? `See ${wanted} for revisions.\n` : "") + "4.2 Sample\n" + first;
+  let reads = 0, batches = 0, queries = 0, replies = 0;
+  const db = { prepare: () => ({ bind: () => ({ all: async () => {
+    reads++;
+    return { results: [{ id: "sample", identifier_labels: effective,
+      file_name: owner, text: source, page: 1 }] };
+  } }) }) };
+  const result = await answerStandardsQuestion(
+    ask(effective), { relevanceQuestion: ask(original), questionLanguage: "en" }, "synthetic",
+    { run: async (_model: string, input: { text: string[] }) => {
+      batches++;
+      return { data: input.text.map(() => [1, 0]) };
+    } },
+    { query: async () => {
+      queries++;
+      return { matches: [{ id: "sample", score: 1, metadata: { standardCode: owner, text: source } }] };
+    } },
+    undefined, async () => {
+      replies++;
+      const claims = [{ standard: claim, clause: "4.2", text: first, evidenceQuote: first, evidenceIndex: 1 }];
+      return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify({ claims }) }] } }] });
+    }, undefined, index ? db : undefined,
+  );
+  const eligible = original === bare && effective === bare;
+  const counts = [reads, batches, queries, replies];
+  if (result.sufficient !== eligible || result.verifiedClaims.length !== Number(eligible) ||
+      counts.join() !== (eligible ? (index ? "1,0,0,1" : "0,1,4,1") : "0,0,0,0")) {
+    editionFailures.push(`${name} sufficient=${result.sufficient} counts=${counts}`);
+  }
+}
+assert.deepEqual(editionFailures, []);
+console.log("PASS: explicit edition authority and unspecified controls");
 
 await import("./test-reviewed-citation-numbers.ts");

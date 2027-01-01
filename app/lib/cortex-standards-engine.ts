@@ -212,6 +212,18 @@ async function searchEvidence(
         semanticQueries: 0, semanticMatches: 0, evidenceCount: evidence.length },
     };
   }
+  // Only the reviewed path above binds an edition to its source. Discovery
+  // labels can come from cross-references, even on an exact index hit.
+  // Keep the original target when normalization drops or changes its year.
+  const originalCodes = extractStandardCodes(originalQuestion);
+  const singleEdition = (codes: string[]) => codes.length === 1 && /:\d{4}$/.test(codes[0]);
+  if (singleEdition(originalCodes) || singleEdition(requested)) {
+    const target = singleEdition(originalCodes) ? originalCodes : requested;
+    return {
+      requested: target, requestedClauses: exactClauses,
+      checkedStandards: [] as string[], evidence: [] as Evidence[],
+    };
+  }
   // Reject mismatched standard identities before deciding to skip semantic
   // retrieval. Nonempty but irrelevant exact rows are not a successful lookup.
   const exactEvidence = await searchExactArchiveEvidence(
