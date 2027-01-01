@@ -11,7 +11,7 @@ import {
 import { searchArchiveEvidenceIndex } from "./archive-evidence-index.ts";
 import { standardReferenceIdentifiers } from "./reference-identifiers.ts";
 import { assertsUnverifiedEditionFreshness, standardFreshnessLanguage } from "./standard-edition-policy.ts";
-import { competingSectionFitsQuestionBetter, quoteFitsNumberedSection } from "./standards-quote-relevance.ts";
+import { competingSectionFitsQuestionBetter, numberedEvidenceSections, quoteFitsNumberedSection } from "./standards-quote-relevance.ts";
 
 import { resolveOfficialCitation, type ReviewedCitationSource } from "./ingestion-official-citation.ts";
 
@@ -287,12 +287,6 @@ async function searchEvidence(
   };
 }
 
-function numberTokens(value: string) {
-  return (value.match(/\d+(?:[.,]\d+)*/g) || []).map((item) =>
-    item.replace(",", "."),
-  );
-}
-
 function verifyClaims(parsed: any, evidence: Evidence[], clauses: string[]) {
   if (!Array.isArray(parsed?.claims)) return [] as VerifiedStandardClaim[];
   const verified: VerifiedStandardClaim[] = [];
@@ -320,7 +314,19 @@ function verifyClaims(parsed: any, evidence: Evidence[], clauses: string[]) {
     )
       continue;
     if (clauses.length && !clauses.includes(clause)) continue;
-    if (numberTokens(text).some((token) => !numberTokens(source).includes(token)))
+    if (!quoteFitsNumberedSection(selected.text, clause, quote)) continue;
+    // No inferred boundaries for unstructured text. Reject duplicate headings
+    // and quotes attributable to more than one recoverable section.
+    const sections = numberedEvidenceSections(selected.text);
+    if (sections.length && (
+      sections.filter(section => section.clause === clause).length !== 1 ||
+      sections.some(section => section.clause !== clause &&
+        section.text.replace(/\s+/g, " ").includes(quote))
+    )) continue;
+    // The citation is rendered separately. Its label cannot supply a quantity.
+    const quoteNumbers = reviewedNumbers(quote, clause);
+    const claimNumbers = reviewedNumbers(text, "");
+    if (!quoteNumbers || !claimNumbers || claimNumbers.some(token => !quoteNumbers.includes(token)))
       continue;
     const key = `${standard}:${clause}:${text.toLowerCase()}`;
     if (seen.has(key)) continue;
