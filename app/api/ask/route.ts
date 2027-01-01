@@ -384,36 +384,40 @@ function askFailure(question: string, status = 500, code?: unknown, daily?: {lim
 }
 
 async function proxyProductionAnswer(question: string, history: HistoryItem[]) {
-  const response = await fetch("https://elevator.help/api/ask", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "X-Elevator-Preview-Proxy": "1",
-    },
-    body: JSON.stringify({ question, history }),
-    cache: "no-store",
-  });
-  const payload = await response.json().catch(() => null);
-  const record = payload && typeof payload === "object" && !Array.isArray(payload) ? payload : null;
-  const q = record?.dailyQuestions;
-  const daily = Number.isInteger(q?.limit) && q.limit >= 1 && q.limit <= 100 &&
-    Number.isInteger(q.remaining) && q.remaining >= 0 && q.remaining <= q.limit
-    ? { limit: q.limit, remaining: q.remaining } : undefined;
-  if (!response.ok || !record || Object.hasOwn(record, "error") || Object.hasOwn(record, "diagnosticCode"))
-    return askFailure(question, response.status >= 400 && response.status <= 599 ? response.status : 502,
-      record?.diagnosticCode, daily);
-  if (webMode(record.mode)) return NextResponse.json({ answer: webUnavailable(questionLocale(question)), sources: [], mode: "gemini_direct_unverified" });
-  if (typeof record.answer !== "string" || !record.answer.trim() ||
-      !["internal_evidence", "standards_verified", "planning_with_verified_standards", "clarification",
-        "provenance_answer", "gemini_direct", "gemini_direct_unverified"].includes(record.mode))
+  try {
+    const response = await fetch("https://elevator.help/api/ask", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Elevator-Preview-Proxy": "1",
+      },
+      body: JSON.stringify({ question, history }),
+      cache: "no-store",
+    });
+    const payload = await response.json().catch(() => null);
+    const record = payload && typeof payload === "object" && !Array.isArray(payload) ? payload : null;
+    const q = record?.dailyQuestions;
+    const daily = Number.isInteger(q?.limit) && q.limit >= 1 && q.limit <= 100 &&
+      Number.isInteger(q.remaining) && q.remaining >= 0 && q.remaining <= q.limit
+      ? { limit: q.limit, remaining: q.remaining } : undefined;
+    if (!response.ok || !record || Object.hasOwn(record, "error") || Object.hasOwn(record, "diagnosticCode"))
+      return askFailure(question, response.status >= 400 && response.status <= 599 ? response.status : 502,
+        record?.diagnosticCode, daily);
+    if (webMode(record.mode)) return NextResponse.json({ answer: webUnavailable(questionLocale(question)), sources: [], mode: "gemini_direct_unverified" });
+    if (typeof record.answer !== "string" || !record.answer.trim() ||
+        !["internal_evidence", "standards_verified", "planning_with_verified_standards", "clarification",
+          "provenance_answer", "gemini_direct", "gemini_direct_unverified"].includes(record.mode))
+      return askFailure(question, 502);
+    return NextResponse.json({
+      answer: record.answer, mode: record.mode, sources: [],
+      ...(daily && { dailyQuestions: daily }),
+      ...(record.mode === "standards_verified" && Array.isArray(record.standardsChecked) &&
+        record.standardsChecked.every((value: unknown) => typeof value === "string") &&
+        { standardsChecked: record.standardsChecked }),
+    }, { status: response.status, headers: { "Cache-Control": "private, no-store" } });
+  } catch {
     return askFailure(question, 502);
-  return NextResponse.json({
-    answer: record.answer, mode: record.mode, sources: [],
-    ...(daily && { dailyQuestions: daily }),
-    ...(record.mode === "standards_verified" && Array.isArray(record.standardsChecked) &&
-      record.standardsChecked.every((value: unknown) => typeof value === "string") &&
-      { standardsChecked: record.standardsChecked }),
-  }, { status: response.status, headers: { "Cache-Control": "private, no-store" } });
+  }
 }
 
 async function retrieveFaultEvidenceWithoutGemini(question: string) {
@@ -585,7 +589,7 @@ export async function POST(request: NextRequest) {
         console.error("Preview internal retrieval unavailable");
       }
       if (request.nextUrl.hostname !== "elevator.help")
-        return proxyProductionAnswer(question, history).catch(() => askFailure(question, 502));
+        return proxyProductionAnswer(question, history);
       return NextResponse.json(
         { error: "AI is not configured." },
         { status: 500 },
