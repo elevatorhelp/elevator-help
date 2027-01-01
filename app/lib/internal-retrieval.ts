@@ -148,8 +148,8 @@ async function retrieveExactArchiveEvidence(
       }))
       .filter((item) => exactSourceCandidate(item, route))
       .filter((item) => item.text.length > 0);
-  } catch (error) {
-    console.warn("Exact archive evidence lookup unavailable", error);
+  } catch {
+    console.warn("Exact archive evidence lookup unavailable");
     return [] as InternalEvidence[];
   }
 }
@@ -289,11 +289,8 @@ export async function retrieveInternalEvidence(
     try {
       result = await vectorize.query(vector, { ...options, filter });
       if (result?.matches?.length) break;
-    } catch (error) {
-      console.warn("Filtered internal retrieval attempt unavailable", {
-        filter,
-        error,
-      });
+    } catch {
+      console.warn("Filtered internal retrieval attempt unavailable");
     }
   }
   if (!result?.matches?.length) {

@@ -34,11 +34,8 @@ export async function createQueryBackend(
         vectorize: multilingual.vectorize,
         embeddingVersion: 3,
       };
-    } catch (error) {
-      console.error(
-        "Multilingual query embedding unavailable; using legacy retrieval",
-        error,
-      );
+    } catch {
+      console.error("Multilingual query embedding unavailable; using legacy retrieval");
     }
   }
 
@@ -71,11 +68,8 @@ export async function createQueryBackends(
         vectorize: multilingual.vectorize,
         embeddingVersion: 3 as const,
       }));
-    } catch (error) {
-      console.error(
-        "Multilingual batch query embedding unavailable; using legacy retrieval",
-        error,
-      );
+    } catch {
+      console.error("Multilingual batch query embedding unavailable; using legacy retrieval");
     }
   }
 

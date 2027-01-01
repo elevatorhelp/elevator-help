@@ -33,6 +33,7 @@ mocks["cortex-standards-engine"]={
 };
 const copy={de:"Der Test ist abgeschlossen.",en:"The sample is ready.",fa:"نمونه آماده است.",es:"La muestra está lista.",ar:"العينة جاهزة."};
 async function fake(url,init){
+ if(current?.helper)return helperTransport(url,init);
  if(capture && url==="https://elevator.help/api/ask"){
   capture.order.push("proxy");
   return capture.proxy();
@@ -108,8 +109,14 @@ function load(filename){
     return load(next);
   };
   const record=(...args)=>capture?.logs.push(require("node:util").inspect(args,{depth:null}));
+  const watch=(level,...args)=>{
+    if(current?.helper)current.events.push([level,...args]);
+    else if(level==="error"&&!capture)errors.push(args.map(String).join(" ").slice(0,160));
+    else record(...args);
+  };
   new Function("exports","require","process","fetch","console",js)(exp,get,{env:runtime},fake,
-    {log:record,info:record,warn:record,error:(...a)=>capture?record(...a):errors.push(a.map(String).join(" ").slice(0,160))});
+    {log:(...a)=>watch("log",...a),info:(...a)=>watch("info",...a),
+     warn:(...a)=>watch("warn",...a),error:(...a)=>watch("error",...a)});
   return exp;
 }
 const router=load("lib/router.ts");
@@ -613,6 +620,99 @@ async function checkPrivacy(){
   auth.authorizeChatRequest=authorize;retrieve.retrieveInternalEvidence=original;
  }
 }
+const marker="PRIVATE_HELPER_";
+async function helperTransport(url,init){
+ const c=current,body=JSON.parse(init.body);
+ if(init.method!=="POST")return denied();
+ if(url==="https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:batchEmbedContents"){
+  c.calls.push("embed:"+body.requests.length);
+  return new Response(marker+c.kind+"_upstream",{status:503});
+ }
+ if(url!=="https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent?key=fake")return denied();
+ if(body.tools){c.calls.push("WEB");return new Response(null,{status:503})}
+ const routing=body.contents[0].parts[0].text.includes("Return ONLY valid JSON:");
+ c.calls.push(routing?"router":"direct");
+ if(!routing&&c.failed)return new Response(null,{status:503});
+ const text=routing?JSON.stringify(c.kind==="batch"?
+  {intent:"standard",evidenceNeed:"standard",questionLanguage:"en"}:
+  {intent:"documentation",evidenceNeed:"internal",questionLanguage:"en",controller:marker+"filter42"}):
+  "Synthetic general response.";
+ return Response.json({candidates:[{content:{parts:[{text}]}}]});
+}
+
+async function checkHelperPrivacy(){
+ // Reload real Cortex, retrieval and embedding modules with only injected I/O.
+ delete mocks["retrieval-backend"];delete mocks["cortex-standards-engine"];
+ for(const name of Object.keys(cache))delete cache[name];
+ mocks["archive-evidence-index"].searchArchiveEvidenceIndex=async()=>{
+  current.calls.push("index");throw Error(marker+current.kind+"_index");
+ };
+ const quota=mocks["daily-question-quota"];
+ quota.reserveDailyQuestion=async()=>{
+  current.calls.push("reserve");return {status:"reserved",reservation:{limit:10,remaining:9}};
+ };
+ quota.releaseDailyQuestion=async()=>{current.calls.push("release")};
+ env.MULTILINGUAL_RETRIEVAL_ENABLED="true";env.VECTORIZE_V2={query:denied};
+ env.AI={async run(_,input){
+  current.calls.push("legacy:"+input.text.length);
+  return {data:input.text.map(()=>[1])};
+ }};
+ env.VECTORIZE={async query(_,options){
+  const stage=options.filter?"filtered":"unfiltered";
+  current.calls.push(stage);
+  if(current.kind!=="batch"){
+   if(!options.filter)return {matches:[]};
+   current.filter=options.filter.controller;
+  }
+  throw Error(marker+current.kind+"_"+stage);
+ }};
+ const {POST:ask}=load("api/ask/route.ts");
+ const seen=new Set(),leaked=new Set(),payloads=new Set();
+ for(const kind of ["single","batch","failed"]){
+  const batch=kind==="batch",failed=kind==="failed",c=current={helper:true,kind,failed,calls:[],events:[]};
+  const req=new Request("https://fixture.invalid/api/ask",{method:"POST",
+    headers:{"x-search-display":"native-pair-v1",origin:"https://fixture.invalid"},
+    body:JSON.stringify({question:batch?"Describe ZX 410-22.":"Describe model X42."})});
+  req.nextUrl=new URL(req.url);
+  const res=await ask(req),out=await res.json();
+  assert.equal(res.status,failed?500:200);
+  assert.equal(res.headers.get("cache-control"),"private, no-store");
+  assert.deepEqual(out,failed?
+    {error:"The direct AI connection did not respond just now. Please send the same message once more.",diagnosticCode:"ASK_FAILURE"}:batch?
+    {answer:"Web search is temporarily unavailable.",mode:"gemini_direct_unverified",sources:[],dailyQuestions:{limit:10,remaining:9}}:
+    {answer:"Synthetic general response.",mode:"gemini_direct_unverified",sources:[],dailyQuestions:{limit:10,remaining:9}});
+  const n=batch?2:1;
+  assert.deepEqual(c.calls,["reserve","router","index","embed:"+n,"legacy:"+n,
+    ...Array(n).fill(["filtered","unfiltered"]).flat(),"WEB",...(batch?[]:["direct"]),...(failed?["release"]:[])]);
+  if(!batch)assert.equal(c.filter,marker+"filter42");
+  const used=batch?3:4;
+  assert.deepEqual(c.events.at(-1),["info","Gemini request budget",{limit:5,used,remaining:5-used}]);
+  const vectorStages=batch?["Cortex standards metadata filter unavailable","Cortex standards unfiltered retrieval unavailable"]:
+   ["Filtered internal retrieval attempt unavailable"];
+  const stages=[
+   ["warn",batch?"Cortex exact archive index unavailable":"Exact archive evidence lookup unavailable"],
+   ["error",batch?"Multilingual batch query embedding unavailable; using legacy retrieval":
+    "Multilingual query embedding unavailable; using legacy retrieval"],
+   ...Array(n).fill(vectorStages).flat().map(x=>["warn",x])
+  ];
+  const diagnostics=c.events.filter(([level])=>level==="warn"||level==="error");
+  if(failed)assert.deepEqual(diagnostics.splice(-2),[
+   ["error","Gemini direct request failed",{httpStatus:503}],["error","Ask API failure"]]);
+  assert.deepEqual(diagnostics.map(a=>a.slice(0,2)),stages);
+  for(const event of c.events){
+   const [level,stage]=event;
+   if(diagnostics.includes(event)){
+    seen.add(stage);if(event.length!==2)payloads.add(stage);
+   }
+   if(require("node:util").inspect(event,{depth:null}).includes(marker))leaked.add(stage);
+  }
+  console.log("Helper fallback contract",kind,c.calls.join("/"),"budget",used);
+ }
+ assert.equal(seen.size,7);
+ console.log("Helper stages",seen.size,"markers",leaked.size,"extra payloads",payloads.size);
+ assert.equal(leaked.size,0);
+ assert.equal(payloads.size,0);
+}
 (async()=>{
  await checkPrivacy();
  await checkPair();
@@ -627,7 +727,8 @@ async function checkPrivacy(){
  await run("direct","control","en");
  await run("internal","failure","en");
  assert.equal(observations.length,53);
+ await checkHelperPrivacy();
  assert.equal(unexpected,0);
  finished=true;
  console.log("PASS: 53 containment and provenance paths, including 7 forced diagnostics");
-})().catch(e=>{console.error(e.stack,current,errors.slice(-2));process.exitCode=1});
+})().catch(e=>{console.error(e.stack,current?.helper?current.calls:current,errors.slice(-2));process.exitCode=1});
