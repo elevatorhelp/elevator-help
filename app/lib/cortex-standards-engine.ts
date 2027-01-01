@@ -137,8 +137,8 @@ async function searchExactArchiveEvidence(
     return rows
       .map(evidenceFromArchiveRow)
       .filter((item: Evidence | null): item is Evidence => Boolean(item));
-  } catch (error) {
-    console.warn("Cortex exact archive index unavailable", error);
+  } catch {
+    console.warn("Cortex exact archive index unavailable");
     return [] as Evidence[];
   }
 }
@@ -250,8 +250,8 @@ async function searchEvidence(
         filter: { contentType: "standard" },
       });
       resultSets.push(filtered);
-    } catch (error) {
-      console.warn("Cortex standards metadata filter unavailable", error);
+    } catch {
+      console.warn("Cortex standards metadata filter unavailable");
     }
 
     // Classification metadata is an accelerator, never an authority. Older
@@ -263,8 +263,8 @@ async function searchEvidence(
         returnMetadata: "all",
       });
       resultSets.push(unfiltered);
-    } catch (error) {
-      console.warn("Cortex standards unfiltered retrieval unavailable", error);
+    } catch {
+      console.warn("Cortex standards unfiltered retrieval unavailable");
     }
 
     for (const result of resultSets) {
