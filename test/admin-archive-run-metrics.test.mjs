@@ -134,17 +134,18 @@ const recent = root+"/actions/runs?per_page=40";
 const dedicated = root+"/actions/workflows/drive-ingestion.yml/runs?per_page=10";
 const pr = root+"/pulls/63";
 
-async function admin({token="fixture-only",failure,which=dedicated,age=5000,authorized=true}={}) {
+async function admin({token="fixture-only",failure,which=dedicated,age=5000,authorized=true,denyJobs=false}={}) {
   const calls=[];
   const fetchMock=async (url,init)=>{
     calls.push({url,init});
     if(url===pr)return new Response(null,{status:403});
     if(url===recent||url===dedicated){
-      if(url===which && failure)return failure();
+      if((url===which || which==="both") && failure)return failure();
       if(!new Headers(init.headers).has("Authorization"))return new Response(null,{status:403});
       return Response.json({workflow_runs:[{...run,name:"Live Archive sync (schedule)"}]});
     }
-    if(url===root+"/actions/runs/42/attempts/1/jobs?per_page=100")return Response.json({total_count:1,jobs:[job]});
+    if(url===root+"/actions/runs/42/attempts/1/jobs?per_page=100")
+      return denyJobs ? new Response(null,{status:403}) : Response.json({total_count:1,jobs:[job]});
     if(url===root+"/actions/jobs/90/logs")return new Response(line());
     throw Error("unexpected request");
   };
@@ -215,5 +216,56 @@ test("dedicated list errors stay bounded without retry or borrowing recent runs"
     assert.equal(data.actions.recent,"available");
     assert.equal(data.archiveSnapshot.state,"unavailable");
     assert.equal(data.archiveRunMetrics,null);
+  }
+});
+
+import * as jsx from "react/jsx-runtime";
+import { renderToStaticMarkup } from "react-dom/server";
+
+test("archive card separates run provenance, list outages and snapshot freshness", async () => {
+  const page = readFileSync(new URL("../app/admin/page.tsx", import.meta.url), "utf8");
+  const compiled = ts.transpileModule(page + "\nexport { ArchiveCard };", {
+    fileName: "page.tsx", compilerOptions: {
+      target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX
+    }
+  });
+  const target = {};
+  new Function("exports", "require", compiled.outputText)(target, id => {
+    if (id === "react/jsx-runtime") return jsx;
+    assert.ok(["react", "@clerk/nextjs"].includes(id));
+    return {};
+  });
+  const render = (data, state = data.archiveSnapshot.state) =>
+    renderToStaticMarkup(jsx.jsx(target.ArchiveCard, {data, state}));
+  const denied = () => new Response(null, {status:403});
+  const empty = () => Response.json({workflow_runs:[]});
+  const down = await admin({which:"both",failure:denied});
+  assert.equal(down.data.archiveSource,"none");
+  assert.match(render(down.data),/Archive run list unavailable/);
+  assert.doesNotMatch(render(down.data),/No runs|No recent|href=/);
+  const fallback = await admin({failure:denied});
+  assert.equal(fallback.data.archiveSource,"recent");
+  assert.match(render(fallback.data),/SUCCESS.*Archive run list unavailable.*Recent list only.*unconfirmed/);
+  assert.doesNotMatch(render(fallback.data),/verified|href=/i);
+  assert.match(render((await admin({which:"both",failure:empty})).data),/No runs in returned archive list/);
+  assert.match(render((await admin({failure:empty})).data),/No runs in returned archive list.*Recent list only/);
+  const record = {...run,name:"Live Archive sync",html_url:root.replace("api.github.com/repos","github.com")+"/actions/runs/42"};
+  const failed = await admin({failure:()=>Response.json({workflow_runs:[
+    {...record,id:43,conclusion:"failure",html_url:record.html_url.replace(/42$/,"43")},record
+  ]})});
+  assert.equal(failed.data.archiveSource,"dedicated");
+  assert.equal(failed.data.archiveSnapshot.origin.run,42);
+  assert.match(render(failed.data),/FAILURE.*Different run · snapshot verified.*runs\/43/);
+  const missing = await admin({denyJobs:true});
+  assert.equal(missing.calls.length,4);
+  assert.match(render(missing.data),/SUCCESS.*Same run · snapshot unavailable/);
+  const current = (await admin()).data;
+  assert.match(render(current),/Same run · snapshot verified/);
+  assert.match(render(current,"stale"),/Same run · snapshot stale/);
+  assert.match(render((await admin({age:43200000})).data),/Same run · snapshot stale/);
+  for (const archiveSource of [undefined,"unknown","recent","none"]) {
+    const html = render({...failed.data,archiveSource});
+    assert.match(html,/Not available.*Snapshot relationship unavailable/);
+    assert.doesNotMatch(html,/FAILURE|verified|href=/i);
   }
 });

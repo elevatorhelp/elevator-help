@@ -118,6 +118,7 @@ export async function GET(request: Request) {
       checkedAt: new Date().toISOString(),
       actions: { access: token ? "configured" : "not configured (public only)", recent: recent.state, archive: dedicated.state },
       deploy, build, archive,
+      archiveSource: archiveRuns[0] ? "dedicated" : archive ? "recent" : "none",
       pr63: { draft: pr.draft === true, state: typeof pr.state === "string" ? pr.state : "unknown",
         sha: typeof head.sha === "string" ? head.sha.slice(0,12) : null,
         url: "https://github.com/elevatorhelp/elevator-help/pull/63" },
