@@ -221,7 +221,7 @@ async function checkMessageIds(widget,protocol){
    "./lib/native-search":load("lib/native-search.ts"),
    "./lib/conversation-context":load("lib/conversation-context.ts"),
    "./lib/conversation-edit":load("lib/conversation-edit.ts"),
-   "./lib/starter-actions":{starterActions:[]},"./lib/safe-markdown":{}
+   "./lib/starter-actions":load("lib/starter-actions.ts"),"./lib/safe-markdown":{}
  };
  const direct=()=>Response.json({answer:"Local answer.",mode:"gemini_direct"});
  const exp={};
@@ -243,10 +243,68 @@ async function checkMessageIds(widget,protocol){
  function find(node,name){
    if(Array.isArray(node))return node.flatMap(item=>find(item,name));
    if(!node?.props)return [];
-   return [...(node.type?.name===name||node.props.className===name?[node]:[]),
+   return [...(node.type===name||node.type?.name===name||node.props.className===name?[node]:[]),
      ...find(node.props.children,name)];
  }
  const box=()=>find(render(),"SendBox")[0].props;
+ // Mount the actual SendBox with its own hook state, refs and post-render focus.
+ let child=[],focus;
+ const composer=(override={})=>{
+   const node=find(render(),"SendBox")[0];
+   const parent=slots,layout=hooks.useLayoutEffect,effects=[];
+   slots=child;cursor=0;
+   hooks.useLayoutEffect=fn=>effects.push(fn);
+   const tree=node.type({...node.props,...override});
+   slots=parent;hooks.useLayoutEffect=layout;
+   for(const el of [...find(tree,"button"),...find(tree,"textarea")]){
+     if(el.props.ref)el.props.ref.current={focus:()=>{focus=el.props["aria-label"]||el.props.children}};
+   }
+   for(const fn of effects)fn();
+   return tree;
+ };
+ const get=(tree,name)=>find(tree,name)[0].props;
+ const buttons=(tree,name)=>find(find(tree,name)[0],"button").map(n=>n.props);
+ const textarea=()=>get(composer(),"textarea");
+ const toggle=()=>get(composer(),"roundButton plusButton");
+ const escape=()=>composer().props.onKeyDown({key:"Escape",preventDefault(){}});
+ const {starterActions,textStarters}=imports["./lib/starter-actions"];
+ assert.doesNotMatch(source,/type="file"|FileReader|\.files\?\.|localStorage|sessionStorage/);
+ for(const lock of [{disabled:true},{loading:true}]){
+   const tree=composer(lock);
+   assert.ok(buttons(tree,"quickPrompts").every(b=>b.disabled));
+   assert.ok(get(tree,"roundButton plusButton").disabled);
+   assert.ok(buttons(tree,"starterMenu").every(b=>b.disabled));
+ }
+ const draft="Keep this\nsecond line";
+ textarea().onChange({target:{value:draft}});
+ assert.equal(textarea().onKeyDown,undefined);
+ for(const [index,item] of [...starterActions,...textStarters].entries()){
+   const select=()=>{
+     if(index<4)return buttons(composer(),"quickPrompts")[index].onClick();
+     toggle().onClick();
+     assert.equal(toggle()["aria-expanded"],true);
+     assert.equal(get(composer(),"starterMenu").hidden,false);
+     buttons(composer(),"starterMenu")[index-4].onClick();
+   };
+   select();
+   assert.equal(textarea().value,draft);
+   assert.equal(focus,"Cancel");
+   get(composer(),"composer").onSubmit({preventDefault(){}});
+   if(index%2)escape();else buttons(composer(),"starterPanel")[0].onClick();
+   assert.equal(textarea().value,draft);
+   assert.equal(focus,"Question");
+   select();
+   buttons(composer(),"starterPanel")[1].onClick();
+   assert.equal(textarea().value,item.initialQuestion);
+   assert.equal(focus,"Question");
+   assert.equal(find(composer(),"guidedNotice").length,index<4?0:1);
+   textarea().onChange({target:{value:draft}});
+ }
+ toggle().onClick();escape();
+ assert.equal(focus,"Text help for a photo or document");
+ assert.equal(toggle()["aria-expanded"],false);
+ assert.equal(textarea().value,draft);
+ assert.equal(requests.length,0);
  const messages=()=>slots.find(Array.isArray);
  const ids=()=>messages().map(m=>m.id);
  const submit=text=>{box().onChange(text);return box().onSubmit()};
@@ -273,13 +331,34 @@ async function checkMessageIds(widget,protocol){
  await Promise.resolve();
  assert.equal(find(render(),"editMessageButton").length,0);
  assert.equal(box().loading,true);
+ assert.equal(toggle().disabled,true);
  const previous=home().key;
  cleanup();session="B";slots=[];cleanup=undefined;
  assert.notEqual(home().key,previous);
  assert.equal(signal.aborted,true);
  render();release();await pending;
  assert.deepEqual(messages(),[]);
- await submit("Fresh");
+ child=[];
+ assert.equal(textarea().value,"");
+ assert.equal(toggle()["aria-expanded"],false);
+ toggle().onClick();
+ buttons(composer(),"starterMenu")[0].onClick();
+ assert.equal(textarea().value,textStarters[0].initialQuestion);
+ const sent=requests.length;
+ textarea().onChange({target:{value:"Fresh"}});
+ get(composer(),"composer").onSubmit({preventDefault(){}});
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(requests.length,sent+1);
+ assert.equal(requests.at(-1).question,"Fresh");
+ assert.deepEqual(Object.keys(requests.at(-1)).sort(),["history","question"]);
+ child=[];
+ assert.equal(box().compact,true);
+ assert.equal(find(composer(),"quickPrompts").length,0);
+ toggle().onClick();
+ buttons(composer(),"starterMenu")[1].onClick();
+ assert.equal(textarea().value,textStarters[1].initialQuestion);
+ assert.equal(requests.length,sent+1);
+ console.log("PASS: six draft-safe starters, cancel/Escape, focus, locks, one explicit Send and compact follow-up");
  assert.deepEqual(ids(),original.slice(0,2));
  assert.deepEqual(requests.at(-1).history,[]);
  console.log("PASS: fixed-clock IDs, edit prefix, WEB follow-up, pending and session reset");

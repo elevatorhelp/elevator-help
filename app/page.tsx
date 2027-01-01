@@ -17,7 +17,7 @@ import {
 import { mountSuggestions, nativeChips, pairedText, protocol } from "./lib/native-search";
 import { historyItem, webMode } from "./lib/conversation-context";
 import { conversationBeforeMessage } from "./lib/conversation-edit";
-import { starterActions } from "./lib/starter-actions";
+import { starterActions, textStarters, textOnlyNotice, type StarterAction } from "./lib/starter-actions";
 import {
   parseSafeMarkdown,
   type InlineToken,
@@ -202,112 +202,106 @@ function SendBox({
   compact?: boolean;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
-  const [uploadMessage, setUploadMessage] = useState<string | null>(
-    null
-  );
+  const [replacement, setReplacement] = useState<StarterAction | null>(null);
+  const [guided, setGuided] = useState(false);
+  const input = useRef<HTMLTextAreaElement>(null);
+  const toggle = useRef<HTMLButtonElement>(null);
+  const cancel = useRef<HTMLButtonElement>(null);
+  const first = useRef<HTMLButtonElement>(null);
+  const locked = loading || disabled;
 
-  const photoInput = useRef<HTMLInputElement>(null);
-  const documentInput = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => {
+    if (locked) {
+      setMenuOpen(false);
+      setReplacement(null);
+      setGuided(false);
+    } else if (replacement) cancel.current?.focus();
+    else if (menuOpen) first.current?.focus();
+  }, [locked, replacement, menuOpen]);
 
-  function handlePhotoSelected(
-    event: React.ChangeEvent<HTMLInputElement>
-  ) {
-    const file = event.target.files?.[0];
-
-    if (!file) return;
-
-    setUploadMessage(
-      `${file.name} selected — photo analysis will be connected to the upload pipeline.`
-    );
-
+  function close() {
     setMenuOpen(false);
+    setReplacement(null);
+    if (menuOpen) toggle.current?.focus();
+    else input.current?.focus();
   }
 
-  function handleDocumentSelected(
-    event: React.ChangeEvent<HTMLInputElement>
-  ) {
-    const file = event.target.files?.[0];
-
-    if (!file) return;
-
-    setUploadMessage(
-      `${file.name} selected — document analysis will be connected to the upload pipeline.`
-    );
-
+  function applyStarter(item: StarterAction) {
+    if (locked) return;
+    setReplacement(null);
     setMenuOpen(false);
+    setGuided(textStarters.some(choice => choice.id === item.id));
+    onChange(item.initialQuestion);
+    input.current?.focus();
+  }
+
+  function choose(item: StarterAction) {
+    if (locked || replacement) return;
+    setMenuOpen(false);
+    if (value.length) setReplacement(item);
+    else applyStarter(item);
   }
 
   function submit(event: FormEvent) {
     event.preventDefault();
+    if (locked || replacement || menuOpen || !value.trim()) return;
+    setGuided(false);
     onSubmit();
   }
 
   return (
-    <div className={`composerWrap ${compact ? "compact" : ""}`}>
+    <div className={`composerWrap ${compact ? "compact" : ""}`}
+      onKeyDown={event => {
+        if (event.key === "Escape" && (menuOpen || replacement)) {
+          event.preventDefault();
+          close();
+        }
+      }}>
+      {replacement && (
+        <div className="starterPanel" role="group" aria-label="Replace draft">
+          <p id="replacementNote">Replace your draft with “{replacement.initialQuestion}”?</p>
+          <button type="button" ref={cancel} aria-describedby="replacementNote"
+            disabled={locked} onClick={close}>Cancel</button>
+          <button type="button" disabled={locked}
+            onClick={() => applyStarter(replacement)}>Replace draft</button>
+        </div>
+      )}
       <form className="composer" onSubmit={submit}>
         <div className="plusArea">
           <button
             type="button"
+            ref={toggle}
             className="roundButton plusButton"
-            aria-label="Add photo or document"
-            disabled={disabled}
-            onClick={() => setMenuOpen((current) => !current)}
+            aria-label="Text help for a photo or document"
+            aria-expanded={menuOpen}
+            aria-controls="textStarters"
+            disabled={locked || !!replacement}
+            onClick={() => { if (!locked && !replacement) setMenuOpen(!menuOpen); }}
           >
             <PlusIcon />
           </button>
-
-          {menuOpen && (
-            <div className="uploadMenu">
-              <button
-                type="button"
-                onClick={() => photoInput.current?.click()}
-              >
-                <span className="menuIcon">
-                  <PhotoIcon />
+          <div id="textStarters" className="starterMenu" hidden={!menuOpen}>
+            <p id="textNotice">{textOnlyNotice}</p>
+            {textStarters.map((item, index) => (
+              <button type="button" key={item.id} ref={index === 0 ? first : undefined}
+                aria-describedby="textNotice" disabled={locked || !menuOpen}
+                onClick={() => choose(item)}>
+                <span className="menuIcon" aria-hidden="true">
+                  {item.id === "photo" ? <PhotoIcon /> : <FileIcon />}
                 </span>
-                <span>
-                  <strong>Send a photo</strong>
-                  <small>
-                    Controller, display, component or fault message
-                  </small>
-                </span>
+                <span><strong>{item.label}</strong><small>{item.hint}</small></span>
               </button>
-
-              <button
-                type="button"
-                onClick={() => documentInput.current?.click()}
-              >
-                <span className="menuIcon">
-                  <FileIcon />
-                </span>
-                <span>
-                  <strong>Upload technical document</strong>
-                  <small>
-                    Manual, wiring diagram or technical file
-                  </small>
-                </span>
-              </button>
-            </div>
-          )}
-
-          <input
-            ref={photoInput}
-            type="file"
-            accept="image/*"
-            hidden
-            onChange={handlePhotoSelected}
-          />
-
-          <input
-            ref={documentInput}
-            type="file"
-            accept=".pdf,.doc,.docx,.txt"
-            hidden
-            onChange={handleDocumentSelected}
-          />
+            ))}
+            <button type="button" disabled={locked || !menuOpen} onClick={close}>Cancel</button>
+          </div>
         </div>
 
         <textarea
+          ref={input}
+          aria-label="Question"
+          aria-describedby={guided ? "guidedNotice" : undefined}
+          readOnly={!!replacement}
+          onFocus={() => setMenuOpen(false)}
           value={value}
           onChange={(event) => onChange(event.target.value)}
           placeholder={
@@ -323,7 +317,7 @@ function SendBox({
           className="roundButton sendButton"
           type="submit"
           aria-label="Send question"
-          disabled={!value.trim() || loading || disabled}
+          disabled={!value.trim() || locked || !!replacement || menuOpen}
         >
           {loading ? (
             <span className="spinner" />
@@ -333,9 +327,13 @@ function SendBox({
         </button>
       </form>
 
-      {uploadMessage && (
-        <div className="uploadMessage">
-          {uploadMessage}
+      {guided && <p id="guidedNotice" className="guidedNotice">{textOnlyNotice}</p>}
+      {!compact && (
+        <div className="quickPrompts" role="group" aria-label="Example questions">
+          {starterActions.map(item => (
+            <button key={item.id} type="button" disabled={locked || !!replacement}
+              onClick={() => choose(item)}>{item.label}</button>
+          ))}
         </div>
       )}
     </div>
@@ -667,9 +665,6 @@ function ChatExperience({
     void ask(revisedQuestion, earlierConversation, messageId);
   }
 
-  function useQuickPrompt(prompt: string) {
-    setQuestion(prompt);
-  }
 
   return (
     <main className="page">
@@ -739,20 +734,6 @@ function ChatExperience({
               </div>
             )}
 
-            <div className="quickPrompts" aria-label="Example questions">
-              {starterActions.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  disabled={!canAsk}
-                  onClick={() =>
-                    useQuickPrompt(item.initialQuestion)
-                  }
-                >
-                  {item.label}
-                </button>
-              ))}
-            </div>
 
             {error && (
               <div className="errorBox">
@@ -1207,6 +1188,7 @@ function ChatExperience({
         }
 
         .composer textarea {
+          min-width: 0;
           flex: 1;
           resize: none;
           border: 0;
@@ -1277,12 +1259,14 @@ function ChatExperience({
           position: relative;
         }
 
-        .uploadMenu {
+        .starterMenu {
           position: absolute;
           z-index: 20;
           bottom: 54px;
           left: 0;
-          width: 310px;
+          width: min(310px, calc(100vw - 80px));
+          max-height: 45dvh;
+          overflow-y: auto;
           padding: 7px;
           border-radius: 17px;
           background: rgba(255, 255, 255, 0.98);
@@ -1291,7 +1275,7 @@ function ChatExperience({
           text-align: left;
         }
 
-        .uploadMenu button {
+        .starterMenu button {
           width: 100%;
           display: flex;
           align-items: center;
@@ -1305,19 +1289,19 @@ function ChatExperience({
           text-align: left;
         }
 
-        .uploadMenu button:hover {
+        .starterMenu button:hover {
           background: #f5f7f5;
         }
 
-        .uploadMenu strong {
+        .starterMenu strong {
           display: block;
           font-size: 13px;
           margin-bottom: 2px;
         }
 
-        .uploadMenu small {
+        .starterMenu small {
           display: block;
-          color: #87908b;
+          color: #52635a;
           font-size: 11px;
           line-height: 1.35;
         }
@@ -1343,11 +1327,35 @@ function ChatExperience({
           stroke-linejoin: round;
         }
 
-        .uploadMessage {
-          margin: 8px 6px 0;
-          color: #7c8580;
-          font-size: 11px;
-          text-align: left;
+        .starterPanel, .guidedNotice, .starterMenu p {
+          font-size: 14px;
+          line-height: 1.45;
+          color: #36493e;
+          overflow-wrap: anywhere;
+          margin: 8px;
+        }
+        .starterPanel {
+          background: white;
+          border: 1px solid #dfe5e1;
+          border-radius: 16px;
+          padding: 10px;
+          max-height: 40dvh;
+          overflow: auto;
+        }
+        .starterPanel button {
+          min-height: 44px;
+          padding: 8px 12px;
+          margin: 3px;
+          border-radius: 12px;
+          border: 1px solid #bccbc1;
+          background: white;
+          color: #24543a;
+          cursor: pointer;
+        }
+        .composerWrap textarea:focus-visible,
+        .composerWrap button:focus-visible {
+          outline: 3px solid #147343;
+          outline-offset: 2px;
         }
 
         .quickPrompts {
@@ -1692,21 +1700,11 @@ function ChatExperience({
             font-size: 15px;
           }
 
-          .quickPrompts {
-            justify-content: flex-start;
-            overflow-x: auto;
-            flex-wrap: nowrap;
-            padding: 2px 1px 6px;
-            scrollbar-width: none;
-          }
-
-          .quickPrompts::-webkit-scrollbar {
-            display: none;
-          }
-
           .quickPrompts button {
-            white-space: nowrap;
-            flex: 0 0 auto;
+            white-space: normal;
+            max-width: 100%;
+            min-height: 44px;
+            overflow-wrap: anywhere;
           }
 
           .messageRow {
@@ -1728,9 +1726,6 @@ function ChatExperience({
             padding-right: 11px;
           }
 
-          .uploadMenu {
-            width: min(310px, calc(100vw - 40px));
-          }
         }
       `}</style>
     </main>

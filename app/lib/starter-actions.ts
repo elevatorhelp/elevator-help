@@ -31,3 +31,21 @@ export const starterActions: readonly StarterAction[] = [
     initialQuestion: "Help me plan or calculate an elevator for ",
   },
 ];
+
+export const textStarters = [
+  {
+    id: "photo",
+    label: "Describe a photo",
+    hint: "Describe what you see and what you want to understand.",
+    initialQuestion: "In a photo I see ",
+  },
+  {
+    id: "document",
+    label: "Ask about a document",
+    hint: "Give a public reference and ask about a specific part.",
+    initialQuestion: "My question about this public reference is ",
+  },
+] as const;
+
+export const textOnlyNotice =
+  "Text only. No file is attached or analyzed. Leave out personal or sensitive details.";
