@@ -53,18 +53,14 @@ type HistoryItem = {
 };
 
 class GeminiDirectError extends Error {
-  providerStatus?: string;
-  providerMessage?: string;
-  constructor(
-    httpStatus: number,
-    providerStatus?: string,
-    providerMessage?: string,
-  ) {
-    super(`GEMINI_DIRECT_HTTP_${httpStatus}`);
+  constructor() {
+    super("GEMINI_DIRECT_HTTP_FAILURE");
     this.name = "GeminiDirectError";
-    this.providerStatus = providerStatus;
-    this.providerMessage = providerMessage;
   }
+}
+
+function logCount(n: unknown) {
+  return typeof n === "number" && Number.isSafeInteger(n) && n >= 0 && n <= 0x7fffffff ? n : 0;
 }
 function normalizeHistory(v: unknown): HistoryItem[] {
   return Array.isArray(v)
@@ -184,22 +180,10 @@ async function callGeminiResult(
     },
   );
   if (!r.ok) {
-    if (useWeb) throw new GeminiDirectError(r.status);
-    let s = "",
-      m = "";
-    try {
-      const e: any = await r.json();
-      s = typeof e?.error?.status === "string" ? e.error.status : "";
-      m =
-        typeof e?.error?.message === "string"
-          ? e.error.message.slice(0, 500)
-          : "";
-    } catch {}
-    console.error(
-      "Gemini direct request failed",
-      { httpStatus: r.status, providerStatus: s, providerMessage: m },
-    );
-    throw new GeminiDirectError(r.status, s, m);
+    if (!useWeb) console.error("Gemini direct request failed", {
+      httpStatus: r.status >= 400 && r.status <= 599 ? logCount(r.status) : 0,
+    });
+    throw new GeminiDirectError();
   }
   const d: any = await r.json();
   if (useWeb) {
@@ -226,12 +210,12 @@ async function callGeminiResult(
   const u = d?.usageMetadata || {};
   console.info(useWeb ? "Gemini web usage" : "Gemini direct usage", {
     model: MODEL,
-    promptTokenCount: Number(u.promptTokenCount || 0),
-    candidatesTokenCount: Number(u.candidatesTokenCount || 0),
-    thoughtsTokenCount: Number(u.thoughtsTokenCount || 0),
-    totalTokenCount: Number(u.totalTokenCount || 0),
-    promptChars: prompt.length,
-    answerChars: a.length,
+    promptTokenCount: logCount(u.promptTokenCount),
+    candidatesTokenCount: logCount(u.candidatesTokenCount),
+    thoughtsTokenCount: logCount(u.thoughtsTokenCount),
+    totalTokenCount: logCount(u.totalTokenCount),
+    promptChars: logCount(prompt.length),
+    answerChars: logCount(a.length),
   });
   return {
     text: a,
@@ -383,21 +367,57 @@ function dailyQuotaError(q: string, limit: number) {
   return `Your ${limit} questions for today have been used. Please try again tomorrow.`;
 }
 
+const dailySignIn = "Please sign in to use your daily question allowance.";
+
+function askFailure(question: string, status = 500, code?: unknown, daily?: {limit: number; remaining: number}) {
+  const options = { status, headers: { "Cache-Control": "private, no-store" } };
+  if (status === 429 && code === "DAILY_QUESTION_LIMIT_REACHED" && daily?.remaining === 0)
+    return NextResponse.json({
+      error: dailyQuotaError(question, daily.limit),
+      diagnosticCode: "DAILY_QUESTION_LIMIT_REACHED", dailyQuestions: daily,
+    }, options);
+  const diagnosticCode =
+    status === 401 && code === "DAILY_QUOTA_AUTH_REQUIRED" ? "DAILY_QUOTA_AUTH_REQUIRED" :
+    status === 429 && code === "ASK_RATE_LIMITED" ? "ASK_RATE_LIMITED" : "ASK_FAILURE";
+  const error = diagnosticCode === "DAILY_QUOTA_AUTH_REQUIRED" ? dailySignIn : safeError(question);
+  return NextResponse.json({ error, diagnosticCode }, options);
+}
+
 async function proxyProductionAnswer(question: string, history: HistoryItem[]) {
-  const response = await fetch("https://elevator.help/api/ask", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "X-Elevator-Preview-Proxy": "1",
-    },
-    body: JSON.stringify({ question, history }),
-    cache: "no-store",
-  });
-  const payload = await response.json().catch(() => null);
-  if (!payload || typeof payload !== "object")
-    throw new Error("PRODUCTION_ASK_INVALID_RESPONSE");
-  if (webMode(payload.mode)) return NextResponse.json({ answer: webUnavailable(questionLocale(question)), sources: [], mode: "gemini_direct_unverified" });
-  return NextResponse.json(payload, { status: response.status });
+  try {
+    const response = await fetch("https://elevator.help/api/ask", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Elevator-Preview-Proxy": "1",
+      },
+      body: JSON.stringify({ question, history }),
+      cache: "no-store",
+    });
+    const payload = await response.json().catch(() => null);
+    const record = payload && typeof payload === "object" && !Array.isArray(payload) ? payload : null;
+    const q = record?.dailyQuestions;
+    const daily = Number.isInteger(q?.limit) && q.limit >= 1 && q.limit <= 100 &&
+      Number.isInteger(q.remaining) && q.remaining >= 0 && q.remaining <= q.limit
+      ? { limit: q.limit, remaining: q.remaining } : undefined;
+    if (!response.ok || !record || Object.hasOwn(record, "error") || Object.hasOwn(record, "diagnosticCode"))
+      return askFailure(question, response.status >= 400 && response.status <= 599 ? response.status : 502,
+        record?.diagnosticCode, daily);
+    if (webMode(record.mode)) return NextResponse.json({ answer: webUnavailable(questionLocale(question)), sources: [], mode: "gemini_direct_unverified" });
+    if (typeof record.answer !== "string" || !record.answer.trim() ||
+        !["internal_evidence", "standards_verified", "planning_with_verified_standards", "clarification",
+          "provenance_answer", "gemini_direct", "gemini_direct_unverified"].includes(record.mode))
+      return askFailure(question, 502);
+    return NextResponse.json({
+      answer: record.answer, mode: record.mode, sources: [],
+      ...(daily && { dailyQuestions: daily }),
+      ...(record.mode === "standards_verified" && Array.isArray(record.standardsChecked) &&
+        record.standardsChecked.every((value: unknown) => typeof value === "string") &&
+        { standardsChecked: record.standardsChecked }),
+    }, { status: response.status, headers: { "Cache-Control": "private, no-store" } });
+  } catch {
+    return askFailure(question, 502);
+  }
 }
 
 async function retrieveFaultEvidenceWithoutGemini(question: string) {
@@ -514,7 +534,7 @@ export async function POST(request: NextRequest) {
     if (quota.status === "authentication_required") {
       return NextResponse.json(
         {
-          error: "Please sign in to use your daily question allowance.",
+          error: dailySignIn,
           diagnosticCode: "DAILY_QUOTA_AUTH_REQUIRED",
         },
         { status: 401 },
@@ -565,8 +585,8 @@ export async function POST(request: NextRequest) {
             sources: [],
             mode: "internal_evidence",
           });
-      } catch (e) {
-        console.error("Preview internal retrieval unavailable:", e);
+      } catch {
+        console.error("Preview internal retrieval unavailable");
       }
       if (request.nextUrl.hostname !== "elevator.help")
         return proxyProductionAnswer(question, history);
@@ -621,8 +641,8 @@ export async function POST(request: NextRequest) {
     let preRoutedRoute: any = null;
     try {
       preRoutedRoute = await routeQuestion(question, history, routerFetch);
-    } catch (e) {
-      console.error("Semantic routing unavailable:", e);
+    } catch {
+      console.error("Semantic routing unavailable");
     }
     let preRoutedEffective = preRoutedRoute?.normalizedQuestion || question;
     if (
@@ -733,12 +753,9 @@ export async function POST(request: NextRequest) {
             ? result.verifiedClaims
             : [];
           standardsVerificationUnavailable = !result.sufficient;
-        } catch (e) {
+        } catch {
           standardsVerificationUnavailable = true;
-          console.error(
-            "Resolved standards tool unavailable; preserving conversation:",
-            e,
-          );
+          console.error("Resolved standards tool unavailable");
         }
       }
       const wantsInternal =
@@ -766,9 +783,7 @@ export async function POST(request: NextRequest) {
             if (grounded) {
               console.info("Internal answer evidence trace", {
                 mode: "internal_evidence",
-                evidenceIds: grounded.evidence.map(
-                  (x) => evidence[x.index - 1].id,
-                ),
+                evidenceCount: logCount(grounded.evidence.length),
                 quoteMatched: true,
               });
               return answerJson({
@@ -779,19 +794,16 @@ export async function POST(request: NextRequest) {
             }
             console.warn("Internal answer evidence trace", {
               mode: "internal_evidence_rejected",
-              evidenceIds: evidence.map((x) => x.id),
+              evidenceCount: logCount(evidence.length),
               quoteMatched: false,
             });
             internalEvidenceAttemptedButUnavailable = true;
           } else {
             internalEvidenceAttemptedButUnavailable = true;
           }
-        } catch (e) {
+        } catch {
           internalEvidenceAttemptedButUnavailable = true;
-          console.error(
-            "Internal retrieval unavailable; falling through safely:",
-            e,
-          );
+          console.error("Internal retrieval unavailable");
         }
       }
       const wantsWeb = shouldUsePublicWebFallback({
@@ -864,32 +876,22 @@ export async function POST(request: NextRequest) {
       sources: [],
       mode: "gemini_direct",
     });
-  } catch (error) {
-    console.error("Ask API error:", error);
-    const g = error instanceof GeminiDirectError ? error : null;
-    return NextResponse.json(
-      {
-        error: safeError(question),
-        diagnosticCode: error instanceof Error ? error.message : "ASK_FAILURE",
-        ...(g?.providerStatus
-          ? { diagnosticProviderStatus: g.providerStatus }
-          : {}),
-        ...(g?.providerMessage
-          ? { diagnosticProviderMessage: g.providerMessage }
-          : {}),
-      },
-      { status: 500 },
-    );
+  } catch {
+    console.error("Ask API failure");
+    return askFailure(question);
   } finally {
     if (quotaReservation && !successfulAnswerDelivered && runtimeEnv) {
       try {
         await releaseDailyQuestion(runtimeEnv, quotaReservation);
-      } catch (error) {
-        console.error("Failed to release unsuccessful daily quota reservation", error);
+      } catch {
+        console.error("Failed to release unsuccessful daily quota reservation");
       }
     }
     if (geminiBudget) {
-      console.info("Gemini request budget", geminiBudget.snapshot());
+      const { limit, used, remaining } = geminiBudget.snapshot();
+      console.info("Gemini request budget", {
+        limit: logCount(limit), used: logCount(used), remaining: logCount(remaining),
+      });
     }
   }
 }

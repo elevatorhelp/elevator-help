@@ -10,6 +10,8 @@ function denied() { unexpected++; throw Error("unexpected transport or import");
 globalThis.fetch = denied;
 process.once("beforeExit", () => { if (!finished || unexpected) process.exitCode = 1; });
 const cache={}, errors=[], observations=[];
+const runtime={GEMINI_API_KEY:"fake"};
+let capture;
 let current;
 const env={CORTEX_LEARNING_ENABLED:"true",CORTEX_DB:{prepare(sql){
   assert.match(sql,/INSERT INTO learning_candidates/);
@@ -31,6 +33,10 @@ mocks["cortex-standards-engine"]={
 };
 const copy={de:"Der Test ist abgeschlossen.",en:"The sample is ready.",fa:"نمونه آماده است.",es:"La muestra está lista.",ar:"العينة جاهزة."};
 async function fake(url,init){
+ if(capture && url==="https://elevator.help/api/ask"){
+  capture.order.push("proxy");
+  return capture.proxy();
+ }
  if(url !== "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent?key=fake" ||
     init?.method !== "POST") denied();
  const c=current,b=JSON.parse(init.body),prompt=b.contents[0].parts[0].text;
@@ -76,7 +82,13 @@ async function fake(url,init){
     if(c.kind==="range")support.segment.endIndex+=90;
     groundingMetadata={...g,groundingSupports:g.second?[support,g.second]:[support]};
   }
- }else c.direct++;
+ }else {
+  c.direct++;
+  if(capture?.failure){
+   capture.order.push("direct");
+   return capture.failure();
+  }
+ }
  return Response.json({candidates:[{finishReason:c.reason||"STOP",content:{parts:parts || [{text}]},groundingMetadata}]});
 };
 function load(filename){
@@ -95,8 +107,9 @@ function load(filename){
     if(!/^lib\/[a-z0-9-]+\.ts$/.test(next))denied();
     return load(next);
   };
-  new Function("exports","require","process","fetch","console",js)(exp,get,{env:{GEMINI_API_KEY:"fake"}},fake,
-    {log(){},info(){},warn(){},error:(...a)=>errors.push(a.map(String).join(" ").slice(0,160))});
+  const record=(...args)=>capture?.logs.push(require("node:util").inspect(args,{depth:null}));
+  new Function("exports","require","process","fetch","console",js)(exp,get,{env:runtime},fake,
+    {log:record,info:record,warn:record,error:(...a)=>capture?record(...a):errors.push(a.map(String).join(" ").slice(0,160))});
   return exp;
 }
 const router=load("lib/router.ts");
@@ -465,7 +478,143 @@ async function checkLocales(){
  await checkPost(questions.fa+" web","fa","forcedAbsent","unlinked");
  console.log("PASS: 20 fallback routes + POSTs, 14 normalized routes, unknowns, 2 extra POSTs and 2 forced no-route diagnostics");
 }
+async function checkPrivacy(){
+ const quota=mocks["daily-question-quota"],auth=mocks["request-auth"],retrieve=load("lib/internal-retrieval.ts");
+ const reserve=quota.reserveDailyQuestion,authorize=auth.authorizeChatRequest,original=retrieve.retrieveInternalEvidence;
+ const mark="PRIVATE_FIXTURE_", leaks=[],results=[];
+ async function exercise(name,options={}){
+  const {proxy,failure,parse,internal,limit,qa,unauthorized}=options;
+  const order=[],logs=[];
+  capture={proxy,failure,order,logs};
+  current={path:internal?"internal":"direct",lang:"en",router:0,direct:0,search:0};
+  runtime.GEMINI_API_KEY=proxy||qa?undefined:"fake";
+  if(qa)env.QA106_ISOLATED_BINDINGS="qa106-pr100-v2-only";
+  auth.authorizeChatRequest=async()=>unauthorized?{ok:false,status:401,error:"Sign in."}:authorize();
+  quota.reserveDailyQuestion=async()=>{
+   order.push("reserve");
+   return limit?{status:"limit_reached",limit:10}:{status:"reserved",reservation:{limit:10,remaining:9}};
+  };
+  quota.releaseDailyQuestion=async()=>{order.push("release");throw Error(mark+"release")};
+  retrieve.retrieveInternalEvidence=async()=>{
+   if(internal==="id")return [{id:mark+"id",text:"A synthetic excerpt."}];
+   throw Error(mark+"retrieval");
+  };
+  const req=new Request("https://fixture.invalid/api/ask",{method:"POST",
+    body:parse?mark+"invalid":JSON.stringify({question:"Describe the sample."})});
+  req.nextUrl=new URL(req.url);
+  if(parse==="throw")req.json=async()=>{throw new SyntaxError(mark+"parser")};
+  const res=await POST(req),json=await res.json();
+  if(JSON.stringify(json).includes(mark))leaks.push(name+" JSON");
+  if(logs.some(x=>x.includes(mark)))leaks.push(name+" log");
+  results.push({json,status:res.status,cache:res.headers.get("cache-control"),order,logs});
+  delete env.QA106_ISOLATED_BINDINGS;
+ }
+ try{
+  await exercise("provider",{failure:()=>Response.json({error:{message:mark+"message",status:mark+"status"}},{status:503})});
+  await exercise("exception",{failure:()=>{throw Error(mark+"exception")}});
+  await exercise("object",{failure:()=>{throw {detail:mark+"object"}}});
+  await exercise("parse",{parse:true});
+  await exercise("proxy",{proxy:()=>Response.json({error:mark+"proxy",extra:mark+"extra"},{status:502})});
+  await exercise("envelope",{proxy:()=>Response.json({error:mark+"200",answer:"ignored"})});
+  await exercise("retrieval",{internal:"throw"});
+  await exercise("evidence",{internal:"id"});
+  assert.deepEqual(leaks,[]);
+  for(const [i,r] of results.slice(0,6).entries()){
+   assert.equal(r.status,[500,500,500,500,502,502][i]);
+   assert.deepEqual(Object.keys(r.json).sort(),["diagnosticCode","error"]);
+   assert.equal(r.json.diagnosticCode,"ASK_FAILURE");
+   assert.equal(r.cache,"private, no-store");
+   assert.deepEqual(r.order,i===3?[]:["reserve",i<3?"direct":"proxy","release"]);
+  }
+  assert.ok(results[6].logs.some(x=>x.includes("Internal retrieval unavailable")));
+  assert.ok(results[7].logs.some(x=>x.includes("evidenceCount: 1")));
+  const proxy=(status,body)=>()=>Response.json(body,{status});
+  const dailyQuestions={limit:10,remaining:0};
+  const limited={mode:"gemini_web",error:mark+"quota",diagnosticCode:"DAILY_QUESTION_LIMIT_REACHED",dailyQuestions};
+  await exercise("web error",{proxy:proxy(429,limited)});
+  assert.equal(results.at(-1).status,429);
+  assert.equal(results.at(-1).json.diagnosticCode,limited.diagnosticCode);
+  assert.deepEqual(results.at(-1).json.dailyQuestions,dailyQuestions);
+  for(const limit of [101,-1,1.5,"10",null]){
+   await exercise("bad quota",{proxy:proxy(429,{...limited,dailyQuestions:{limit,remaining:0}})});
+   assert.equal(results.at(-1).json.diagnosticCode,"ASK_FAILURE");
+   assert.equal(results.at(-1).json.dailyQuestions,undefined);
+  }
+  await exercise("auth",{proxy:proxy(401,{error:mark+"auth",diagnosticCode:"DAILY_QUOTA_AUTH_REQUIRED"})});
+  assert.equal(results.at(-1).json.diagnosticCode,"DAILY_QUOTA_AUTH_REQUIRED");
+  assert.equal(results.at(-1).json.error,"Please sign in to use your daily question allowance.");
+  await exercise("bad proxy",{proxy:()=>new Response(mark+"bad",{status:503})});
+  assert.equal(results.at(-1).status,503);
+  await exercise("rejected proxy",{proxy:()=>{throw Error(mark+"transport")}});
+  assert.equal(results.at(-1).status,502);
+  assert.deepEqual(results.at(-1).order,["reserve","proxy","release"]);
+  await exercise("parser exception",{parse:"throw"});
+  assert.equal(results.at(-1).json.diagnosticCode,"ASK_FAILURE");
+  assert.deepEqual(results.at(-1).order,[]);
+  await exercise("rate",{proxy:proxy(429,{error:mark+"rate",diagnosticCode:"ASK_RATE_LIMITED"})});
+  assert.equal(results.at(-1).json.diagnosticCode,"ASK_RATE_LIMITED");
+  await exercise("unknown",{proxy:proxy(401,{error:mark+"error",diagnosticCode:mark+"code"})});
+  assert.equal(results.at(-1).json.diagnosticCode,"ASK_FAILURE");
+  await exercise("success",{proxy:proxy(200,{answer:"OK",mode:"gemini_direct",sources:[],extra:mark+"unused",dailyQuestions})});
+  assert.deepEqual(results.at(-1).json,{answer:"OK",mode:"gemini_direct",sources:[],dailyQuestions});
+  const beforeMatrix=results.length;
+  for(const mode of ["internal_evidence","standards_verified","planning_with_verified_standards",
+    "clarification","provenance_answer","gemini_direct","gemini_direct_unverified"]){
+   for(const counted of [false,true]){
+    const expected={answer:"Exact answer.\n",mode,sources:[],
+     ...(mode==="standards_verified"?{standardsChecked:["TEST A","TEST B"]}:{}),
+     ...(counted?{dailyQuestions:{limit:100,remaining:99}}:{})};
+    await exercise(mode,{proxy:proxy(200,{standardsChecked:[mark+"irrelevant"],...expected,
+     diagnosticProviderMessage:mark+"extra",sources:[mark+"source"]})});
+    const result=results.at(-1);
+    assert.equal(result.status,200);
+    assert.equal(result.cache,"private, no-store");
+    assert.deepEqual(result.json,expected);
+   }
+  }
+  for(const mode of ["gemini_web","standards_web_fallback"]){
+   await exercise("withheld",{proxy:proxy(200,{mode,answer:mark+"web",widget:mark+"widget"})});
+   assert.equal(results.at(-1).status,200);
+   assert.deepEqual(results.at(-1).json,{answer:load("lib/source-label.ts").webUnavailable("en"),
+    mode:"gemini_direct_unverified",sources:[]});
+  }
+  const ordinary={answer:mark+"discard",mode:"gemini_direct"};
+  for(const [status,body] of [
+   [200,null],[200,[]],[200,{}],[200,{...ordinary,mode:"unknown"}],
+   [200,{...ordinary,answer:" "}],[200,{...ordinary,answer:42}],
+   [200,{...ordinary,error:mark+"explicit"}],[200,{...ordinary,mode:"gemini_web",error:""}],
+   [200,{...ordinary,diagnosticCode:"ASK_RATE_LIMITED"}],[503,ordinary],
+   [403,{...ordinary,mode:"standards_web_fallback"}],
+   [429,{...ordinary,diagnosticCode:"DAILY_QUOTA_AUTH_REQUIRED"}],
+   [401,{...limited}],[401,{...ordinary,diagnosticCode:"ASK_RATE_LIMITED"}]
+  ]){
+   await exercise("invalid envelope",{proxy:proxy(status,body)});
+   const result=results.at(-1);
+   assert.equal(result.status,status===200?502:status);
+   assert.equal(result.cache,"private, no-store");
+   assert.deepEqual(Object.keys(result.json).sort(),["diagnosticCode","error"]);
+   assert.equal(result.json.diagnosticCode,"ASK_FAILURE");
+  }
+  for(const result of results.slice(beforeMatrix))assert.deepEqual(result.order,["reserve","proxy","release"]);
+  assert.equal(results.length-beforeMatrix,30);
+  await exercise("qa",{qa:true});
+  assert.equal(results.at(-1).json.diagnosticCode,"QA106_ISOLATED_NO_MODEL");
+  await exercise("limit",{limit:true});
+  assert.equal(results.at(-1).status,429);
+  assert.deepEqual(results.at(-1).order,["reserve"]);
+  await exercise("signed out",{unauthorized:true});
+  assert.equal(results.at(-1).status,401);
+  assert.deepEqual(results.at(-1).order,[]);
+  assert.deepEqual(leaks,[]);
+  console.log("PASS ask error privacy",results.length);
+ }finally{
+  capture=undefined;runtime.GEMINI_API_KEY="fake";delete env.QA106_ISOLATED_BINDINGS;
+  quota.reserveDailyQuestion=reserve;delete quota.releaseDailyQuestion;
+  auth.authorizeChatRequest=authorize;retrieve.retrieveInternalEvidence=original;
+ }
+}
 (async()=>{
+ await checkPrivacy();
  await checkPair();
  await checkContainment();
  await checkLocales();
