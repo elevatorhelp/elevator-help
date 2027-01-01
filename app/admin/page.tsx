@@ -7,6 +7,7 @@ import type { ArchiveSnapshot } from "../lib/admin-archive-run-metrics";
 
 type Run = { id: number; name: string; status: string; conclusion: string | null; createdAt: string | null; sha: string | null; url: string | null };
 type Status = {
+  archiveSource?: "dedicated" | "recent" | "none";
   actions?: { access: string; recent: string; archive: string };
   checkedAt: string;
   edgeTraffic: { windowStart: string; windowEnd: string; visits: number | null; countries: Array<{ country: string; visits: number }>; warning: string | null } | null;
@@ -34,6 +35,32 @@ function RunCard({ title, run }: { title: string; run: Run | null }) {
     <p className="adminSecondary">{run?.createdAt ? new Date(run.createdAt).toLocaleString("de-DE") : "No recent run recorded"}</p>
     {run?.sha && <p className="adminMono">Commit {run.sha}</p>}
     {githubUrl(run?.url || null) && <a className="adminLink" href={run!.url!} rel="noreferrer" target="_blank">Open verified GitHub run ↗</a>}
+  </article>;
+}
+function ArchiveCard({ data, state }: { data: Status; state: ArchiveSnapshot["state"] }) {
+  const { archive: run, archiveSource, actions } = data;
+  const list = actions?.archive;
+  const dedicated = archiveSource === "dedicated" && list === "available";
+  const recent = archiveSource === "recent" && actions?.recent === "available" &&
+    !!list && ["empty", "permission-denied", "rate-limited", "timeout", "invalid", "unavailable"].includes(list);
+  const empty = list === "empty" && (recent || (archiveSource === "none" && run === null));
+  const listNote = empty ? "No runs in returned archive list"
+    : list === "available" ? "Archive run source unavailable" : "Archive run list unavailable";
+  const observed = run && Number.isSafeInteger(run.id) && run.id > 0 && (dedicated || recent) ? run : null;
+  const id = data.archiveSnapshot?.origin?.run;
+  const relation = observed && dedicated && id && Number.isSafeInteger(id) && id > 0
+    ? (observed.id === id ? "Same run" : "Different run") : null;
+  const snapshot = state === "verified" && data.archiveRunMetrics?.checkpoint ? "verified"
+    : state === "stale" ? "stale" : "unavailable";
+  const link = observed && dedicated ? githubUrl(observed.url) : null;
+  return <article className="adminPanel">
+    <div className="adminFlex"><h2>Archive Sync</h2><span className="adminTag">{runStatus(observed)}</span></div>
+    <p className="adminSecondary">{observed && dedicated ? "Latest in returned archive list" : listNote}</p>
+    {observed && recent && <p>Recent list only · archive workflow unconfirmed</p>}
+    {observed?.createdAt && <p>{new Date(observed.createdAt).toLocaleString("de-DE")}</p>}
+    {observed?.sha && <p className="adminMono">Commit {observed.sha}</p>}
+    <p>{relation ? `${relation} · snapshot ${snapshot}` : "Snapshot relationship unavailable"}</p>
+    {link && <a className="adminLink" href={link} rel="noreferrer" target="_blank">Open archive run ↗</a>}
   </article>;
 }
 function AdminConsole() {
@@ -121,7 +148,7 @@ function AdminConsole() {
         </div>
       </section>
       <section aria-label="Operations"><h2>Operations</h2><div className="adminGrid adminGrid3">
-        <RunCard title="Production Deploy" run={data.deploy}/><RunCard title="Build Check" run={data.build}/><RunCard title="Archive Sync" run={data.archive}/>
+        <RunCard title="Production Deploy" run={data.deploy}/><RunCard title="Build Check" run={data.build}/><ArchiveCard data={data} state={state}/>
       </div></section>
       <section aria-label="Engineering agents"><h2>Engineering management</h2>
         <div className="adminGrid adminGrid3">
