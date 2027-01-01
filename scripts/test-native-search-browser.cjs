@@ -137,12 +137,42 @@ function client(modules, prefix) {
 }
 
 
+function driverDiagnostic(method, endpoint, status, value) {
+  const phase = method === "POST" && endpoint === "/session" ? "create"
+    : method === "POST" && /^\/session\/[^/]+\/execute\/async$/.test(endpoint) ? "execute"
+    : method === "DELETE" && /^\/session\/[^/]+$/.test(endpoint) ? "cleanup"
+    : method === "GET" && endpoint === "/status" ? "ready" : "unknown";
+  const categories = ["session not created","invalid session id","invalid argument",
+    "javascript error","script timeout","timeout","unsupported operation",
+    "no such window","unknown command","unknown error"];
+  const category = categories.find(c=>c===value?.error) ?? "unknown";
+  const message = typeof value?.message === "string" ? value.message.slice(0,8192) : "";
+  const flags = [
+    ["sandbox",/no usable sandbox|failed to move to new namespace|sandbox initialization failed/i],
+    ["binary",/cannot find chrome binary|no chrome binary at/i],
+    ["library",/error while loading shared libraries|cannot open shared object file/i],
+    ["profile",/user data directory is already in use|cannot create default profile directory/i],
+    ["devtools",/DevToolsActivePort file doesn't exist|unable to discover open pages/i],
+    ["crash",/chrome failed to start: crashed|tab crashed/i],
+    ["exited",/chrome instance exited/i],
+    ["unsupported",/only supports Chrome version|unsupported protocol version/i]
+  ].filter(([,pattern])=>pattern.test(message)).map(([flag])=>flag).join(",") || "unknown";
+  const http = Number.isInteger(status) && status >= 100 && status <= 599 ? status : "unknown";
+  return "WebDriver phase="+phase+" http="+http+" category="+category+" signals="+flags;
+}
+
 async function driverRequest(method, endpoint, body) {
   const res=await fetch("http://127.0.0.1:9515"+endpoint,{
     method,headers:{"Content-Type":"application/json"},redirect:"error",
     signal:AbortSignal.timeout(10000),body:body===undefined?undefined:JSON.stringify(body)
   });
-  assert.ok(res.ok,"WebDriver "+method+" failed: "+res.status);
+  if(!res.ok){
+    const body=await res.json().catch(()=>null);
+    const summary=driverDiagnostic(method,endpoint,res.status,body?.value);
+    // Keep an earlier failure visible even if session cleanup also fails.
+    if(method==="POST")console.error(summary);
+    throw Error(summary);
+  }
   return (await res.json()).value;
 }
 
