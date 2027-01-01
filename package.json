@@ -12,7 +12,7 @@
     "test:security": "node scripts/test-security-baseline.mjs && npm audit --omit=dev --audit-level=high",
     "test:incremental-ingestion": "node scripts/test-incremental-ingestion.mjs",
     "test:multilingual-retrieval": "node --experimental-strip-types scripts/test-multilingual-retrieval.ts",
-    "test:standards-presentation": "node --experimental-strip-types scripts/test-standards-presentation.ts && node --permission --allow-fs-read=. scripts/test-web-support.cjs",
+    "test:standards-presentation": "node --experimental-strip-types scripts/test-standards-presentation.ts && node --permission --allow-fs-read=. scripts/test-web-support.cjs && node scripts/test-native-search-browser.cjs",
     "test:cortex-standards": "node --experimental-strip-types scripts/test-cortex-standards.ts",
     "test:reference-index": "node --experimental-strip-types scripts/test-reference-index.ts",
     "test:domain-pack": "node --experimental-strip-types scripts/test-domain-pack.ts",
